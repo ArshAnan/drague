@@ -4,6 +4,204 @@ Newest entries at the top. Each entry: date, who, commit, what was run, result, 
 
 ---
 
+## 2026-11-27 · Arsh · 25% scripted evaders: 4 of 9 teams learn to track; league still doesn't
+
+**Change** (uncommitted): `train(..., scripted_fraction=f)` / `scripts/train.py --scripted-fraction f`. In every
+rollout where the pursuer learns, the first `round(f·W)` worlds play a scripted evader (alternating `idle`,
+`flee`) instead of the learned one, in every method. Those worlds count toward the env-step budget, feed only
+the pursuer update (masked out of the evader's policy loss, value loss and advantage statistics), and are left
+out of headline metrics and PFSP win rates. `metrics.jsonl` gets `scripted_win_rate` /
+`scripted_tracked_fraction`. `cluster/train.sbatch` takes `SCRIPTED` (default 0.25).
+
+Because the mix only applies while the pursuer learns, its share of total env steps differs by method:
+25% for self-play (pursuer learns every rollout), ~12.5% for PFSP, ~10% for league.
+
+**Bug found and fixed on the way.** The first self-play batch went NaN at its 3rd update. Scripted `flee` actions can
+exceed magnitude 1, the tanh log-density of those is NaN, and a zero weight doesn't cancel a NaN. Only self-play
+updates the evader on rollouts that contain scripted worlds, so PFSP and league were unaffected. Fix: frames store the
+network's own evader sample (the env still steps with the scripted action), and the PPO loss zeroes masked terms with
+`where`. Tests now check finiteness. Bad runs moved to `results/scripted25_bad/`.
+
+**Setup.** P = 3, 20M env steps, W = 128, floor −1.0, `--scripted-fraction 0.25`, seeds 0–2 per method.
+Runs `results/scripted25/2026-11-27_{23-45-33_selfplay,22-59-10_pfsp,22-59-10_league}_p3_s*`.
+Cross-play as before: mean actions, 256 episodes per cell.
+
+**Pursuer win (tracked fraction):**
+
+| Pursuers ↓ \ evader → | SP s0 | SP s1 | SP s2 | PFSP s0 | PFSP s1 | PFSP s2 | L s0 | L s1 | L s2 | `idle` | `flee` |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| SP s0 | 0.00 (.03) | 0.00 (.01) | 1.00 (.04) | 0.06 (.05) | 0.42 (.06) | 1.00 (.00) | 0.00 (.02) | 0.06 (.10) | 0.70 (.04) | 0.00 (.00) | 0.00 (.00) |
+| SP s1 | 0.87 (.55) | 0.98 (.72) | 0.02 (.19) | 0.22 (.31) | 0.54 (.50) | 0.80 (.43) | 0.12 (.02) | 0.66 (.40) | 1.00 (.04) | **0.97 (.75)** | 0.05 (.21) |
+| SP s2 | 0.53 (.72) | 0.98 (.81) | 0.67 (.55) | 1.00 (.73) | 0.91 (.22) | 0.05 (.02) | 1.00 (.06) | 0.58 (.31) | 1.00 (.19) | **1.00 (.85)** | 0.01 (.14) |
+| PFSP s0 | 0.13 (.21) | 0.82 (.66) | 0.09 (.29) | 1.00 (.65) | 0.55 (.59) | 0.04 (.06) | 0.27 (.03) | 0.98 (.29) | 1.00 (.05) | **1.00 (.73)** | 0.00 (.23) |
+| PFSP s1 | 0.04 (.01) | 0.00 (.01) | 0.95 (.01) | 0.80 (.04) | 0.00 (.02) | 0.04 (.08) | 0.00 (.12) | 0.95 (.03) | 0.16 (.01) | 0.00 (.04) | 0.00 (.00) |
+| PFSP s2 | 0.30 (.14) | 0.00 (.03) | 0.00 (.03) | 0.07 (.25) | 0.04 (.10) | 0.81 (.56) | 0.96 (.06) | 0.96 (.70) | 0.05 (.11) | **0.97 (.78)** | 0.01 (.08) |
+| L s0 | 0.00 (.00) | 0.00 (.09) | 0.05 (.01) | 0.00 (.04) | 0.25 (.00) | 1.00 (.01) | 0.00 (.02) | 0.64 (.00) | 0.97 (.00) | 0.00 (.05) | 0.00 (.00) |
+| L s1 | 0.00 (.10) | 0.00 (.03) | 0.00 (.00) | 0.00 (.11) | 1.00 (.00) | 0.42 (.03) | 0.00 (.00) | 0.00 (.00) | 0.81 (.02) | 0.00 (.01) | 0.00 (.00) |
+| L s2 | 0.00 (.01) | 0.00 (.02) | 0.46 (.05) | 0.52 (.06) | 0.00 (.08) | 0.83 (.01) | 0.27 (.03) | 0.00 (.19) | 0.00 (.03) | 0.00 (.08) | 0.00 (.00) |
+
+**Wins by tracking against unfamiliar learned evaders** (timeout wins, out of 8 × 256 = 2,048 games):
+SP 15 / 618 / 738; PFSP 490 / 1 / 299; league 0 / 0 / 0. Without the mix (entry below) the best team had 566 and most had ~0.
+
+**Findings.**
+- **The mix gives the pursuers the tracking skill in self-play and PFSP.** 4 of 9 teams (SP s1, s2; PFSP s0, s2) beat
+  `idle` 0.97–1.00 with 0.73–0.85 tracked, against 0 of 9 without the mix. These same teams also *track* unfamiliar
+  learned evaders (0.18–0.38 tracked on average off the diagonal, hundreds of tracking wins). Before the mix, nearly
+  every off-diagonal win was an evader crash.
+- **League gets nothing from it.** All three league teams win ≤ 0.08 tracked against `idle` and have zero tracking wins.
+  Untested guess: league pursuers learn in only ~40% of rollouts, and half of those are against the exploiter, a strong
+  evader that gives almost no tracking reward. So the pursuer sees even less of the signal than in PFSP.
+- **Nobody beats `flee` (≤ 0.05).** Tracking teams do follow it (0.14–0.23 tracked), but `flee` is 30% faster than the
+  pursuers. Even the scripted `standoff` pursuers win only 5% against it at P = 3 (2026-10-11 entry). So `flee` is a
+  balance problem (spec open question 3), not a learning failure; at P = 3 it isn't a useful held-out test yet.
+- **The fresh exploiter still beats every team** (built-in 16-episode eval, 0–1 losses in 16). Exploitability is
+  saturated at this budget, so it can't separate the methods yet.
+- Seed spread is large (within one method, one seed tracks and another doesn't), so 3 seeds can't rank SP against PFSP.
+
+**Next.**
+1. Balance at P = 3: lower the evader speed (or raise P) until scripted `standoff` vs `flee` is near 50/50, so the
+   held-out `flee` and exploitability numbers carry information.
+2. League: check how many pursuer-learning rollouts it gets, and whether giving the main pursuer a share of scripted
+   or pool opponents in place of the exploiter fixes it. Otherwise the comparison is mostly "league is starved".
+3. More seeds (≥ 5) once 1–2 are settled: this is the point to use `cluster/train.sbatch`.
+
+---
+
+## 2026-11-27 · Arsh · PFSP and league don't fix it either
+
+**Setup.** Same as the self-play entry below, with `--method pfsp` and `--method league` (default
+`exploiter_fraction` 0.2, pool cap 32), seeds 0–2, 20M env steps, W = 128, floor −1.0. 6 runs in parallel at
+~15k env steps/s each. Runs `2026-11-27_22-22-22_{pfsp,league}_p3_s{0,1,2}`. Cross-play of all 9 runs
+(3 self-play + 6 here) plus `idle`/`flee`, 256 episodes per cell, mean actions (scratch script).
+
+**Pursuer win (tracked fraction):**
+
+| Pursuers ↓ \ evader → | SP s0 | SP s1 | SP s2 | PFSP s0 | PFSP s1 | PFSP s2 | L s0 | L s1 | L s2 | `idle` | `flee` |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| SP s0 | 0.00 (.06) | 1.00 (.00) | 0.93 (.01) | 0.88 (.27) | 0.48 (.49) | 0.70 (.51) | 0.61 (.01) | 0.98 (.67) | 0.00 (.14) | 0.00 (.01) | 0.00 (.00) |
+| SP s1 | 0.00 (.01) | 0.00 (.01) | 1.00 (.00) | 0.16 (.00) | 0.00 (.00) | 0.00 (.00) | 0.00 (.00) | 0.00 (.01) | 0.00 (.00) | 0.00 (.01) | 0.00 (.00) |
+| SP s2 | 0.00 (.00) | 0.00 (.01) | 0.32 (.45) | 0.31 (.32) | 0.00 (.00) | 0.00 (.00) | 0.84 (.00) | 0.00 (.00) | 0.85 (.01) | 0.00 (.00) | 0.00 (.00) |
+| PFSP s0 | 0.52 (.07) | 0.00 (.00) | 0.79 (.01) | 0.00 (.01) | 0.00 (.00) | 0.00 (.07) | 0.00 (.00) | 0.00 (.07) | 0.00 (.00) | 0.00 (.06) | 0.00 (.00) |
+| PFSP s1 | 0.00 (.01) | 0.96 (.01) | 0.41 (.01) | 1.00 (.01) | 0.00 (.16) | 0.00 (.01) | 0.13 (.40) | 0.00 (.01) | 0.00 (.01) | 0.02 (.20) | 0.00 (.03) |
+| PFSP s2 | 0.00 (.00) | 1.00 (.04) | 0.10 (.00) | 0.00 (.01) | 0.00 (.00) | 0.00 (.00) | 0.00 (.00) | 0.00 (.00) | 0.00 (.00) | 0.00 (.00) | 0.00 (.00) |
+| L s0 | 1.00 (.00) | 0.98 (.00) | 1.00 (.02) | 0.00 (.00) | 0.00 (.01) | 0.00 (.01) | 0.00 (.30) | 0.00 (.01) | 0.48 (.28) | 0.00 (.17) | 0.00 (.00) |
+| L s1 | 1.00 (.00) | 0.63 (.08) | 0.92 (.00) | 0.00 (.01) | 0.00 (.02) | 0.00 (.08) | 0.00 (.08) | 0.00 (.01) | 0.00 (.12) | 0.00 (.02) | 0.00 (.01) |
+| L s2 | 1.00 (.00) | 0.52 (.01) | 0.95 (.01) | 0.00 (.00) | 0.00 (.04) | 0.00 (.02) | 0.00 (.09) | 0.00 (.02) | 0.00 (.21) | 0.00 (.06) | 0.00 (.00) |
+
+**Evader crash rate against teams it wasn't trained with:** self-play 0.44 / 0.64 / 0.76; PFSP 0.28 / 0.00 / 0.00; league 0.18 / 0.00 / 0.17.
+
+**Findings.**
+- **No method teaches the pursuers to track.** All 9 teams win 0.00–0.02 against `idle` (tracked ≤ 0.20) and 0.00 against
+  `flee`. The fresh exploiter beats every team 16/16. Option 4 from the entry below fails on the pursuer side.
+- **Almost every off-diagonal win is an evader crash.** Of the PFSP and league pursuers' off-diagonal wins, 0–30 per team come from
+  tracking; the rest are evader crashes. Only SP s0 tracks some unfamiliar evaders (0.27–0.67 against PFSP/league evaders).
+- **The one real method difference is on the evader side.** PFSP and league evaders rarely crash against unfamiliar pursuers;
+  self-play evaders crash 44–76% of the time. That fits the research hypothesis, but for the evader, which
+  isn't the team the project studies. Self-play evaders are easy to beat by crashing, which is why every
+  row "wins" against the SP columns.
+- So the missing tracking signal is common to all three methods, not a self-play quirk. It has to be fixed
+  in a way that applies equally to every method before the comparison means anything.
+
+**Next (not run).** Options 1–3 from the entry below, applied identically to all methods: scripted evaders mixed
+into a fixed fraction of the pursuer's worlds, an evader-speed curriculum, or a warm start from the gate checkpoint.
+
+---
+
+## 2026-11-27 · Arsh · self-play with the log-std floor: still no tracking skill
+
+**Setup.** `scripts/train.py --method selfplay --n-pursuers 3 --budget 20000000 --worlds 128 --video none
+--exploitability`, seeds 0–2, `log_std_min = -1.0` (manifest confirms). Same uncommitted tree as the gate
+entry below. Laptop CPU, 3 in parallel, ~1,350 s training each (~15k env steps/s per run, so `train.py` is
+no longer the bottleneck it was on 11-12). Runs `2026-11-27_21-06-41_selfplay_p3_s{0,1,2}`.
+
+**Training curves** (last interval at each point):
+
+| seed | 4M win / track | 8M | 12M | 16M | 20M | pursuer OOB/ep at 20M |
+|---|---|---|---|---|---|---|
+| 0 | 0.01 / 0.10 | 0.03 / 0.09 | 0.11 / 0.02 | 0.01 / 0.00 | 0.06 / 0.04 | 0.62 |
+| 1 | 0.26 / 0.38 | 0.48 / 0.43 | 0.27 / 0.29 | 0.01 / 0.03 | 0.08 / 0.01 | 1.62 |
+| 2 | 0.71 / 0.57 | 0.07 / 0.18 | 0.46 / 0.08 | 0.72 / 0.56 | 0.51 / 0.43 | 0.05 |
+
+The fresh exploiter (2M) beats all three, 16/16 each.
+
+**Cross-play, mean actions, 256 episodes per cell** (scratch script; includes the 11-12 run without the floor). Pursuer win / tracked fraction:
+
+| Pursuers ↓ vs evader → | 11-12 s0 | 11-27 s0 | 11-27 s1 | 11-27 s2 | `idle` | `flee` |
+|---|---|---|---|---|---|---|
+| 11-12 s0 (no floor) | **0.48 / 0.48** | 0.00 / 0.00 | 0.00 / 0.01 | 0.30 / 0.01 | 0.00 / 0.03 | 0.00 / 0.00 |
+| 11-27 s0 | 0.35 / 0.06 | **0.00 / 0.06** | 1.00 / 0.00 | 0.93 / 0.01 | 0.00 / 0.01 | 0.00 / 0.00 |
+| 11-27 s1 | 0.00 / 0.00 | 0.00 / 0.01 | **0.00 / 0.01** | 1.00 / 0.00 | 0.00 / 0.01 | 0.00 / 0.00 |
+| 11-27 s2 | 0.32 / 0.00 | 0.00 / 0.00 | 0.00 / 0.01 | **0.32 / 0.45** | 0.00 / 0.00 | 0.00 / 0.00 |
+
+The scratch eval reproduces the 11-12 numbers (0.48 / 0.00 / 0.00 vs 0.47 / 0.00 / 0.00).
+
+**Findings.**
+- **The floor didn't help self-play.** Two of three seeds end near 0 win and 0 tracking. The best (s2) is about where the 11-12 run was.
+- **Self-play pursuers can't do the gate task.** Against `idle`, which is the motionless evader the gate
+  pursuers beat 95–100% of the time, every self-play pursuer wins 0.00 and tracks ≤ 0.03. Self-play doesn't just fail to generalize; it never builds the basic skill.
+- **Every off-diagonal win is an evader crash.** Tracked fraction is ~0 everywhere except a team
+  against its own partner. Learned evaders fly out of bounds when they meet pursuers they weren't trained
+  with. Both sides learn partner-specific behaviour, not the task.
+- Likely mechanism: the evader learns to keep away early, so pursuers almost never get the tracking reward
+  that drives learning in the gate. Not yet tested.
+
+**Options (not run).**
+1. Mix scripted evaders (`idle`, `flee`) into the pursuer's opponents, e.g. a fixed fraction of worlds, in every
+   method so compute stays equal. Most direct, but it changes what "self-play" means in the comparison.
+2. Curriculum on evader speed (start slower than the pursuers, ramp up to 1.3 m/s).
+3. Warm-start the pursuers from the gate checkpoint, then self-play.
+4. Run PFSP and league as they are: the pool contains early, weak evaders, which may supply this signal by itself.
+
+---
+
+## 2026-11-26 · Arsh · exploration gate passes with a log-std floor
+
+**Setup.** New `scripts/gate.py` (replaces the scratch script): MAPPO pursuer update only, P = 3, W = 128,
+30M env steps, against an evader whose action is zeroed in the env (`FrozenEvaderEnv`), so it truly never
+moves. Code on top of `a2fb57e`, uncommitted. Laptop CPU, 9 runs in parallel, ~65–72 min each.
+Gate = mean stochastic win over the last 5M steps ≥ 0.9, every seed. `det` = 256 episodes with mean actions at the end.
+
+New knobs: `ActorCritic(log_std_min=...)` floors the state-independent log std; `update_pursuer/evader(...,
+entropy_coef=...)` replaces the module constant. Three variants × seeds 0–2:
+
+| Variant | seed | 4M | 8M | 12M | 20M | 30M | hold (last 5M) | min win after 10M | det win / track / collisions | entropy end |
+|---|---|---|---|---|---|---|---|---|---|---|
+| baseline (no floor, no bonus) | 0 | 0.84 | 0.56 | 0.99 | 0.54 | 0.98 | **0.96** | 0.26 | 1.00 / 0.77 / 0.30 | −1.58 |
+| | 1 | 0.26 | 0.91 | 0.99 | 0.75 | 0.89 | 0.87 | 0.43 | 0.93 / 0.75 / 0.78 | −1.60 |
+| | 2 | 0.00 | 0.68 | 0.38 | 0.99 | 1.00 | 0.89 | 0.02 | 1.00 / 0.80 / 1.23 | −1.48 |
+| entropy 1e-3 | 0 | 0.01 | 0.98 | 0.96 | 0.75 | 0.95 | 0.89 | 0.30 | 0.98 / 0.81 / 0.03 | −0.61 |
+| | 1 | 0.98 | 0.03 | 0.00 | 0.00 | 0.06 | 0.00 | 0.00 | 0.09 / 0.26 / 0.04 | −0.86 |
+| | 2 | 1.00 | 1.00 | 0.96 | 0.94 | 0.97 | **0.99** | 0.41 | 1.00 / 0.82 / 0.00 | −1.01 |
+| log-std floor −1.0 | 0 | 0.84 | 0.56 | 1.00 | 0.51 | 0.98 | **0.98** | 0.00 | 1.00 / 0.85 / 0.59 | 1.26 (floor) |
+| | 1 | 0.26 | 0.91 | 0.99 | 0.71 | 0.99 | **0.99** | 0.53 | 1.00 / 0.86 / 0.91 | 1.26 |
+| | 2 | 0.00 | 0.68 | 0.43 | 0.94 | 0.91 | **0.95** | 0.30 | 0.95 / 0.76 / 0.10 | 1.26 |
+
+Win columns are the mean of the 5 rollouts up to that point. Floor and baseline are identical until the
+floor starts binding at ~10.8M (entropy 1.26 = 3 × (−1 + 1.419)).
+
+**Findings.**
+- **The floor is the only variant where every seed passes.** All three hold ≥ 0.95, and the mean-action eval wins 0.95–1.00.
+- **The 11-12 "seed 2 never takes off" didn't reproduce.** With the gate script's RNG stream, all three baseline
+  seeds learn. The baseline problem is instability, not failing to start: win rates swing between ~0.5 and 1.0
+  (seed 2 dips to 0.02 after 10M) and two seeds miss the gate narrowly (0.87, 0.89).
+- **An entropy bonus of 1e-3 is worse.** It doesn't stop entropy going negative, and seed 1 had the old
+  permanent collapse: 0.98 at 4M, then ~0 from 8M to 30M.
+- **The floor reduces the swings but doesn't remove them.** Floor seed 0 still dropped to 0 for a stretch around
+  20M before recovering. n = 3 and margins are small, so treat the floor as "good enough to move on", not solved.
+- Pursuer–pursuer collisions in the mean-action eval are still 0.6–0.9 per episode for two floor seeds.
+
+**Decision.** `ActorCritic.log_std_min` default is now **−1.0** (train.py logs it in `hparams`). `ENTROPY` stays 0.
+Old checkpoints still load (no new parameters), but they were trained without the floor.
+
+**Ops notes.** Each JAX process starts ~54 threads; 9 in parallel on the 10-core laptop is fine, but
+`--xla_cpu_multi_thread_eigen=false` had no effect on this JAX. The Mac idle-slept for ~20 min mid-run
+(`time.perf_counter` stops during sleep, so the logged wall times exclude it); use `caffeinate -i`.
+
+**Next.** Self-play again with the floor (P = 3, 20M), then the held-out evals vs `idle`/`flee`.
+`cluster/train.sbatch` is ready for the grid once that looks sane.
+
+---
+
 ## 2026-11-12 · Arsh · pursuer collapse: cause found, partly fixed
 
 All diagnostics train only the pursuers (P = 3 unless noted) against a frozen evader that never moves, at W = 128 and 20–30M env steps. Scratch script; not in the repo.

@@ -58,3 +58,21 @@ def test_pfsp_and_league_budgets(tmp_path):
     assert budget["env_steps_total"] == 24
     assert budget["env_steps_exploiter"] > 0
     assert budget["env_steps_main"] + budget["env_steps_exploiter"] == 24
+
+
+def test_scripted_fraction_tags_worlds_and_keeps_budget(tmp_path):
+    run = train(
+        method="selfplay", seed=0, budget=24, n_worlds=4, video="none",
+        results_dir=tmp_path, cfg=_cfg(), measure_exploitability=False,
+        eval_episodes=4, scripted_fraction=0.5, command="test",
+    )
+    manifest = _manifest(run)
+    assert manifest["budget"]["env_steps_total"] == 24
+    assert manifest["hparams"]["scripted_worlds"] == 2
+    episodes = [json.loads(line) for line in (run / "episodes.jsonl").read_text().splitlines()]
+    tags = {ep.get("evader_scripted") for ep in episodes if ep["world"] < 2}
+    assert tags == {"idle", "flee"}
+    assert not any(ep.get("evader_scripted") for ep in episodes if ep["world"] >= 2)
+    metrics = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
+    assert any("scripted_win_rate" in row for row in metrics)
+    assert all(np.isfinite(row["policy_loss"]) for row in metrics if "policy_loss" in row)

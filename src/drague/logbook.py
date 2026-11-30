@@ -302,8 +302,11 @@ class RunLog:
         return summary
 
     def _cited_episodes(self) -> list[dict]:
-        """Headline metrics use main-learner episodes. Scripted rows have no learner tag."""
-        cited = [ep for ep in self.episodes if ep.get("learner", "main") != "exploiter"]
+        """Headline metrics use main-learner episodes against the learned evader. Scripted rows
+        (rollout.py) have no learner tag; worlds where a scripted evader stood in during training
+        carry `evader_scripted` and are left out."""
+        cited = [ep for ep in self.episodes
+                 if ep.get("learner", "main") != "exploiter" and not ep.get("evader_scripted")]
         return cited or self.episodes
 
     def _step_budget(self) -> tuple[int, int]:

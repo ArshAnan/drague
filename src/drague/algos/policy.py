@@ -32,6 +32,10 @@ def _masked_pools(x, mask):
 
 class ActorCritic(nn.Module):
     hidden: int = 64
+    # Floor on the (state-independent) log std; -5 matches the clip in `log_prob`, i.e. no floor.
+    # -1.0 (std ~0.37) is the only setting where all three exploration-gate seeds passed
+    # (EXPERIMENTS.md, 2026-11-26). Without it std falls to ~0.13 and win rates swing more.
+    log_std_min: float = -1.0
 
     @nn.compact
     def __call__(self, self_feat, others):
@@ -49,6 +53,7 @@ class ActorCritic(nn.Module):
         z = nn.tanh(_dense(h, name="trunk1")(z))
         mean = _dense(3, 0.01, name="mean_head")(z)
         log_std = self.param("log_std", nn.initializers.constant(-0.5), (3,))
+        log_std = jnp.maximum(log_std, self.log_std_min)
         value = _dense(1, 1.0, name="value_head")(z).squeeze(-1)
         return mean, log_std, value
 

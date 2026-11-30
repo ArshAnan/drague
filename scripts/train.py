@@ -25,6 +25,8 @@ def main():
     ap.add_argument("--exploitability", action="store_true",
                     help="train a fresh evader against the frozen pursuer after the run")
     ap.add_argument("--no-exploitability", action="store_true")
+    ap.add_argument("--scripted-fraction", type=float, default=0.0,
+                    help="fraction of worlds with a scripted idle/flee evader while the pursuer learns")
     args = ap.parse_args()
     measure = None
     if args.exploitability:
@@ -41,6 +43,7 @@ def main():
         video=args.video,
         results_dir=args.results,
         measure_exploitability=measure,
+        scripted_fraction=args.scripted_fraction,
         command=" ".join(sys.argv),
     )
     print(f"wrote {run}")

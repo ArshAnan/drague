@@ -17,6 +17,9 @@ from flax import serialization
 
 from drague.algos.mappo import (
     ENTROPY,
+    EVADER_FLEE,
+    EVADER_IDLE,
+    EVADER_LEARNED,
     EPOCHS,
     LEARNING_RATE,
     MAX_GRAD_NORM,
@@ -81,9 +84,15 @@ def train(
     hidden: int = 64,
     eval_episodes: int = 16,
     pool_cap: int = 32,
+    scripted_fraction: float = 0.0,
 ) -> Path:
+    """`scripted_fraction` of the worlds play a scripted evader (half `idle`, half `flee`) whenever
+    the pursuer is the learner, in every method. Those worlds count toward the env-step budget,
+    feed only the pursuer update, and are left out of the headline metrics and PFSP win rates."""
     if method not in {"selfplay", "pfsp", "league"}:
         raise ValueError(f"unknown method {method!r}")
+    if not 0.0 <= scripted_fraction < 1.0:
+        raise ValueError("scripted_fraction must be in [0, 1)")
     if video not in {"first", "all", "none"}:
         raise ValueError(f"unknown video mode {video!r}")
     budget_steps, n_worlds = resolve_budget(budget, n_worlds)
@@ -96,6 +105,7 @@ def train(
 
     env = TrackingEnv(cfg, n_worlds=n_worlds)
     net = ActorCritic(hidden=hidden)
+    scripted_source, no_scripted = _evader_sources(n_worlds, scripted_fraction)
     optimizer = make_optimizer()
     key = jax.random.PRNGKey(seed)
     key, k_reset, k_p, k_e = jax.random.split(key, 4)
@@ -128,8 +138,11 @@ def train(
         "entropy_coef": ENTROPY,
         "max_grad_norm": MAX_GRAD_NORM,
         "hidden": hidden,
+        "log_std_min": net.log_std_min,
         "exploiter_fraction": exploiter_fraction if method == "league" else 0.0,
         "pool_cap": pool_cap,
+        "scripted_fraction": scripted_fraction,
+        "scripted_worlds": int((np.asarray(scripted_source) != EVADER_LEARNED).sum()),
         "save_every": save_every,
         "rollout_steps": cfg.max_steps,
     }
@@ -221,8 +234,9 @@ def train(
                     sampled = (pool_p, entry)
                     opponent_id = f"pursuer_{entry['id']}" if entry is not None else "latest"
 
+            source = scripted_source if update_p else no_scripted
             key, state, frames, p_boot, e_boot = collect_rollout(
-                key, state, pursuer_used, evader_used, horizon, env, net)
+                key, state, pursuer_used, evader_used, horizon, env, net, source)
             metrics = {}
             key, k_up_p, k_up_e = jax.random.split(key, 3)
             if update_p:
@@ -245,7 +259,7 @@ def train(
                     last_reset = exp_steps
             else:
                 main_steps += taken
-            records = _log_frames(log, frames, taken_before, learner, episode_id)
+            records = _log_frames(log, frames, taken_before, learner, episode_id, source)
             episode_id += len(records)
             _log_metrics(log, records, metrics, main_steps + exp_steps, episode_id, started, opponent_id)
             if learner == "main" and method != "selfplay":
@@ -292,25 +306,48 @@ def _phase(method, main_steps, exp_steps, main_budget, exp_budget) -> str:
     return "exploiter" if exp_frac <= main_frac else "main"
 
 
-def _log_frames(log: RunLog, frames, steps_before: int, learner: str, episode_id: int) -> list[dict]:
+_SCRIPTED_NAMES = {EVADER_IDLE: "idle", EVADER_FLEE: "flee"}
+
+
+def _evader_sources(n_worlds: int, fraction: float):
+    """Per-world evader source with `fraction` of worlds scripted (alternating idle, flee), and
+    an all-learned array for rollouts where the pursuer is not learning."""
+    n_scripted = int(round(n_worlds * fraction))
+    if fraction > 0.0 and n_scripted == 0:
+        n_scripted = 1
+    source = np.full(n_worlds, EVADER_LEARNED, dtype=np.int32)
+    source[:n_scripted] = np.where(np.arange(n_scripted) % 2 == 0, EVADER_IDLE, EVADER_FLEE)
+    return jnp.asarray(source), jnp.zeros(n_worlds, dtype=jnp.int32)
+
+
+def _log_frames(log: RunLog, frames, steps_before: int, learner: str, episode_id: int,
+                source=None) -> list[dict]:
     subset = {key: frames[key] for key in _INFO_KEYS}
     records = finished_records(subset, frames["dones"], steps_before=steps_before)
+    source = None if source is None else np.asarray(source)
     for record in records:
         record["episode_id"] = episode_id
         record["learner"] = learner
+        if source is not None and source[record["world"]] != EVADER_LEARNED:
+            record["evader_scripted"] = _SCRIPTED_NAMES[int(source[record["world"]])]
         log.log_episode(record)
         episode_id += 1
     return records
 
 
 def _log_metrics(log, records, metrics, env_steps, episode_id, started, opponent_id):
-    cited = [record for record in records if record.get("learner") != "exploiter"] or records
+    learned = [record for record in records if not record.get("evader_scripted")]
+    cited = [record for record in learned if record.get("learner") != "exploiter"] or learned or records
     wall = time.perf_counter() - started
     row = log.metrics_record(cited, env_steps=env_steps, episodes_so_far=episode_id, wall_s=wall)
     for key in ("policy_loss", "value_loss", "entropy"):
         if key in metrics:
             row[key] = float(metrics[key])
     row["opponent_id"] = opponent_id
+    vs_scripted = [record for record in records if record.get("evader_scripted")]
+    if vs_scripted:
+        row["scripted_win_rate"] = float(np.mean([r["pursuers_win"] for r in vs_scripted]))
+        row["scripted_tracked_fraction"] = float(np.mean([r["tracked_fraction"] for r in vs_scripted]))
     log.log_metrics(row)
 
 
@@ -319,6 +356,9 @@ def _record_match(sampled, records):
     if sampled is None or sampled[1] is None or not records:
         return
     pool, entry = sampled
+    records = [record for record in records if not record.get("evader_scripted")]
+    if not records:
+        return
     wins = [1.0 if record["pursuers_win"] else 0.0 for record in records]
     pool.update_win(entry["id"], float(np.mean(wins)))
 

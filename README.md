@@ -18,7 +18,10 @@ src/drague/
   scripted.py          hand-written pursuers/evaders: sanity checks and held-out opponents
 tests/                 run on NumPy and JAX
 scripts/spike_crazyflow.py   week-1 check of Crazyflow + throughput measurement
+scripts/train.py             train one cell (method, team size, budget, seed)
+scripts/gate.py              exploration gate: pursuers alone vs a motionless evader
 cluster/spike.sbatch         Empire AI (Slurm) job for the spike
+cluster/train.sbatch         Empire AI job array for the method x team size x seed grid
 docs/game_spec.md            the game rules and the env API both of us code against
 EXPERIMENTS.md               running log of what we ran and what we learned
 ```
@@ -45,6 +48,18 @@ sbatch cluster/spike.sbatch                         # Empire AI, full sweep (fil
 ```
 
 The spike writes `results/spike_<host>_<time>.json`. Copy the key numbers into `EXPERIMENTS.md`.
+
+## Training grid on Empire AI
+
+Fill in `PARTITION`/`ACCOUNT` in `cluster/train.sbatch`, run `uv sync --extra gpu --extra dev` once on a
+login node, then from the repo root:
+
+```bash
+METHODS=selfplay PURSUERS=3 SEEDS=2 BUDGET=smoke sbatch --array=0-1 cluster/train.sbatch   # smoke test
+sbatch cluster/train.sbatch                                                                  # 3 methods x 3 sizes x 5 seeds
+```
+
+Each task writes to `results/slurm_<jobid>/<method>_p<P>_s<seed>/`. The header of the script lists every option.
 
 ## Conventions
 
