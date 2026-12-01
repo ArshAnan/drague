@@ -1,13 +1,9 @@
 """Physics backends.
 
-Every backend exposes the same step signature so the env doesn't care which one it uses:
+Both backends take a policy action of shape (W, D, 3) in [-1, 1]: a desired acceleration
+direction and magnitude, scaled by each drone's max acceleration.
 
-    pos, vel = step(pos, vel, action, alive, cfg, xp)
-
-with `action` of shape (W, D, 3) in [-1, 1], interpreted as a desired acceleration direction
-and magnitude (scaled by each drone's max acceleration).
-
-- `point_mass`: double-integrator drones. Fast, simple, and the fallback if quadrotor
-  dynamics turn out too hard to learn on. Lets training code be developed right away.
-- `crazyflow` (coming next, after the week-1 spike): real Crazyflie dynamics via Crazyflow.
+- `point_mass`: double-integrator drones. `step` returns the next position and velocity.
+- `crazyflow`: Crazyflie state control and so_rpy dynamics. `build_sim` allocates the
+  simulator; `step` and `reset_worlds` are pure functions of its `SimData` pytree.
 """

@@ -1,6 +1,7 @@
 """Train one cell: a strategy, a team size, a budget, and a seed.
 
     uv run python scripts/train.py --method selfplay --n-pursuers 3 --budget smoke --seed 0
+    uv run python scripts/train.py --method selfplay --budget smoke --backend crazyflow --worlds 4
     uv run python scripts/train.py --method league --n-pursuers 3 --budget paper --seed 0
 """
 
@@ -21,6 +22,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--worlds", type=int, default=None)
     ap.add_argument("--video", default="first", choices=["first", "all", "none"])
+    ap.add_argument("--backend", default="point_mass", choices=["point_mass", "crazyflow"])
+    ap.add_argument("--device", default="cpu", choices=["cpu", "gpu"])
     ap.add_argument("--results", default="results")
     ap.add_argument("--exploitability", action="store_true",
                     help="train a fresh evader against the frozen pursuer after the run")
@@ -39,6 +42,8 @@ def main():
         budget=budget,
         n_worlds=args.worlds,
         video=args.video,
+        backend=args.backend,
+        device=args.device,
         results_dir=args.results,
         measure_exploitability=measure,
         command=" ".join(sys.argv),
