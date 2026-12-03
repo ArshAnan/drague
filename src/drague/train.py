@@ -74,6 +74,8 @@ def train(
     budget: int | str = "smoke",
     n_worlds: int | None = None,
     video: str = "first",
+    backend: str = "point_mass",
+    device: str = "cpu",
     results_dir: str | Path = "results",
     cfg: GameConfig | None = None,
     exploiter_fraction: float = 0.2,
@@ -95,6 +97,8 @@ def train(
         raise ValueError("scripted_fraction must be in [0, 1)")
     if video not in {"first", "all", "none"}:
         raise ValueError(f"unknown video mode {video!r}")
+    if backend not in {"point_mass", "crazyflow"}:
+        raise ValueError(f"unknown backend {backend!r}")
     budget_steps, n_worlds = resolve_budget(budget, n_worlds)
     cfg = cfg or GameConfig(n_pursuers=n_pursuers)
     if measure_exploitability is None:
@@ -103,7 +107,7 @@ def train(
         n_worlds, int(round((PAPER_STEPS if budget == "paper" else budget_steps) * fresh_fraction)))
     fresh_steps -= fresh_steps % n_worlds
 
-    env = TrackingEnv(cfg, n_worlds=n_worlds)
+    env = TrackingEnv(cfg, backend=backend, n_worlds=n_worlds, device=device)
     net = ActorCritic(hidden=hidden)
     scripted_source, no_scripted = _evader_sources(n_worlds, scripted_fraction)
     optimizer = make_optimizer()
@@ -156,7 +160,7 @@ def train(
         evader_policy="mappo",
         pursuer_label="main",
         evader_label="main",
-        backend="point_mass",
+        backend=backend,
         n_worlds=n_worlds,
         n_episodes=0,
         hparams=hparams,

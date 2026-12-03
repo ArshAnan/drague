@@ -13,7 +13,7 @@ import numpy as np
 
 from drague.config import GameConfig
 from drague import rules
-from drague.physics import point_mass
+from drague.physics import crazyflow, point_mass
 
 OUTCOME_NAMES = {
     1: "evader_crashed",
@@ -25,21 +25,31 @@ _SEP_NONE = 1.0e6
 
 
 class TrackingEnv:
-    """Point-mass tracking game, batched over `n_worlds` arenas."""
+    """Tracking game, batched over `n_worlds` arenas.
 
-    def __init__(self, cfg: GameConfig, backend: str = "point_mass", n_worlds: int = 1):
-        if backend != "point_mass":
-            raise NotImplementedError(
-                f"backend {backend!r} is not implemented; use 'point_mass'"
-            )
+    `backend="point_mass"` integrates a double integrator. `backend="crazyflow"` integrates
+    Crazyflie state control. Both leave `pos`, `vel`, and `alive` on the state dict. The
+    Crazyflow `SimData` rides along as `state["sim_data"]`; the `Sim` object stays on the env.
+    """
+
+    def __init__(self, cfg: GameConfig, backend: str = "point_mass", n_worlds: int = 1, device: str = "cpu"):
+        if backend not in ("point_mass", "crazyflow"):
+            raise ValueError(f"unknown backend {backend!r}")
         if n_worlds < 1:
             raise ValueError("n_worlds must be positive")
         self.cfg = cfg
         self.backend = backend
         self.n_worlds = int(n_worlds)
+        self._sim = crazyflow.build_sim(cfg, self.n_worlds, device) if backend == "crazyflow" else None
 
     def reset(self, key):
         state = self._spawn(key)
+        if self._sim is not None:
+            mask = jnp.ones((self.n_worlds,), dtype=bool)
+            data = crazyflow.reset_worlds(self._sim.data, key, mask, self.cfg, self._sim)
+            state["pos"] = data.states.pos
+            state["vel"] = data.states.vel
+            state["sim_data"] = data
         return state, self.observe(state)
 
     def observe(self, state):
@@ -50,7 +60,12 @@ class TrackingEnv:
     def step(self, key, state, actions):
         cfg = self.cfg
         P = cfg.n_pursuers
-        pos, vel = point_mass.step(state["pos"], state["vel"], actions, state["alive"], cfg, jnp)
+        sim_data = None
+        if self._sim is None:
+            pos, vel = point_mass.step(state["pos"], state["vel"], actions, state["alive"], cfg, jnp)
+        else:
+            sim_data = crazyflow.step(state["sim_data"], actions, state["alive"], cfg, self._sim)
+            pos, vel = sim_data.states.pos, sim_data.states.vel
         alive_before = state["alive"]
         oob = rules.out_of_bounds(pos, cfg, jnp)
         col = rules.pursuer_collisions(pos, alive_before, cfg, jnp)
@@ -135,6 +150,10 @@ class TrackingEnv:
         }
 
         spawned = self._spawn(key)
+        if sim_data is not None:
+            sim_data = crazyflow.reset_worlds(sim_data, key, done, cfg, self._sim)
+            spawned["pos"] = sim_data.states.pos
+            spawned["vel"] = sim_data.states.vel
         cont = {
             "pos": pos, "vel": vel, "alive": alive, "steps": steps,
             "tracked_steps": tracked_steps, "first_track": first_track,
@@ -147,6 +166,8 @@ class TrackingEnv:
             name: jnp.where(done.reshape(done.shape + (1,) * (value.ndim - 1)), spawned[name], value)
             for name, value in cont.items()
         }
+        if sim_data is not None:
+            new_state["sim_data"] = sim_data
         return new_state, self.observe(new_state), rewards, done, info
 
     def _spawn(self, key):
