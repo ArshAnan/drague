@@ -4,6 +4,36 @@ Newest entries at the top. Each entry: date, who, commit, what was run, result, 
 
 ---
 
+## 2026-12-03 · Arsh · training throughput: Crazyflow is ~2.7x slower than point-mass on laptop CPU
+
+**Setup.** New `scripts/bench_train.py` (commit after db202b6): one self-play iteration as in `train.py`
+(a `max_steps` rollout over W worlds, then a pursuer and an evader PPO update), P = 3, hidden 64, one warm-up
+iteration then 3 timed. M-series MacBook Pro, CPU JAX 0.11.2, one process.
+File `results/bench_train_Arshs-MacBook-Pro.local_20261203T171029Z.json`.
+
+| backend | W | env steps/s (whole iteration) | rollout only | rollout s / update s (3 iters) |
+|---|---|---|---|---|
+| point-mass | 32 | 22,096 | 97,529 | 0.4 / 1.3 |
+| point-mass | 128 | 25,167 | 171,922 | 0.9 / 5.2 |
+| point-mass | 512 | 26,819 | 281,500 | 2.2 / 20.7 |
+| Crazyflow | 32 | 6,137 | 8,854 | 4.3 / 1.9 |
+| Crazyflow | 128 | 9,376 | 14,930 | 10.3 / 6.1 |
+| Crazyflow | 512 | 10,946 | 17,790 | 34.5 / 21.6 |
+
+**Findings.**
+- At the W = 128 we've been training with, Crazyflow trains at ~9.4k env steps/s vs ~25k for point-mass: a 20M
+  run takes ~36 min instead of ~13 min (one process; the 11-27 runs got ~15k each with 3 in parallel).
+- The bottleneck differs. Point-mass time is ~85% PPO update; Crazyflow time is ~60% physics (rollout is
+  ~10x slower than point-mass). Both scale only weakly with W on CPU.
+- The whole 3 x 3 x 5 grid at 20M steps on Crazyflow would be ~27 h serial on this laptop. Fine for single
+  checks, not for the grid.
+
+**Next.** Run `sbatch cluster/bench.sbatch` on Empire AI (W = 128 to 8192 on one GPU; fill in
+PARTITION/ACCOUNT first) and decide the grid's backend from that. If Crazyflow on GPU is within ~2x of
+point-mass, run balance and the grid on Crazyflow.
+
+---
+
 ## 2026-11-27 · Arsh · 25% scripted evaders: 4 of 9 teams learn to track; league still doesn't
 
 **Change** (uncommitted): `train(..., scripted_fraction=f)` / `scripts/train.py --scripted-fraction f`. In every

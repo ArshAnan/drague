@@ -25,7 +25,9 @@ scripts/spike_crazyflow.py   week-1 check of Crazyflow + throughput measurement
 scripts/train.py             train one cell (method, team size, budget, seed)
 scripts/gate.py              exploration gate: pursuers alone vs a motionless evader
 scripts/eval_matrix.py       cross-play saved runs against each other
+scripts/bench_train.py       training throughput per backend and world count
 cluster/spike.sbatch         Empire AI (Slurm) job for the spike
+cluster/bench.sbatch         Empire AI job for bench_train.py on one GPU
 cluster/train.sbatch         Empire AI job array for the method x team size x seed grid
 docs/game_spec.md            the game rules and the env API both of us code against
 EXPERIMENTS.md               running log of what we ran and what we learned
