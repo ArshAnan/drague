@@ -5,6 +5,7 @@ Self-play is not worth running until every seed reaches and holds a high win rat
 
     uv run python scripts/gate.py --seed 0 --tag floor-1                 # current defaults
     uv run python scripts/gate.py --seed 0 --log-std-min -5 --tag baseline  # no floor
+    uv run python scripts/gate.py --seed 0 --backend crazyflow --tag cf      # Crazyflie physics
 
 Pass criterion (per seed): mean stochastic win rate over the last `--hold-steps` env steps is
 at least 0.9. A deterministic (mean-action) evaluation at the end is reported alongside.
@@ -103,11 +104,13 @@ def main():
     ap.add_argument("--hold-steps", type=int, default=5_000_000)
     ap.add_argument("--eval-episodes", type=int, default=256)
     ap.add_argument("--tag", default="baseline")
+    ap.add_argument("--backend", default="point_mass", choices=["point_mass", "crazyflow"])
+    ap.add_argument("--device", default="cpu", choices=["cpu", "gpu"])
     ap.add_argument("--out", default="results/gate")
     args = ap.parse_args()
 
     cfg = GameConfig(n_pursuers=args.n_pursuers)
-    env = FrozenEvaderEnv(cfg, n_worlds=args.worlds)
+    env = FrozenEvaderEnv(cfg, backend=args.backend, n_worlds=args.worlds, device=args.device)
     net = ActorCritic(hidden=64, log_std_min=args.log_std_min)
     optimizer = make_optimizer()
     P = cfg.n_pursuers
@@ -146,7 +149,7 @@ def main():
     key, k_eval = jax.random.split(key)
     det = evaluate(env, net, p_params, k_eval, args.eval_episodes)
     result = {
-        "tag": args.tag, "seed": args.seed, "n_pursuers": P, "env_steps": steps,
+        "tag": args.tag, "seed": args.seed, "n_pursuers": P, "backend": args.backend, "env_steps": steps,
         "worlds": args.worlds, "entropy_coef": args.entropy, "log_std_min": args.log_std_min,
         "hold_steps": args.hold_steps, "hold_win": hold_win, "passed": hold_win >= 0.9,
         "deterministic_eval": det, "wall_s": wall, "host": socket.gethostname(), "curve": curve,

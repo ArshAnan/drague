@@ -276,7 +276,7 @@ def train(
         log.manifest["steps_taken_main"] = main_steps
         log.manifest["steps_taken_exploiter"] = exp_steps
         ckpt = _save_checkpoints(log.run_dir, p_params, e_params, exploiter_params if method == "league" else None,
-                                 hidden, cfg.n_pursuers, method, seed)
+                                 hidden, cfg.n_pursuers, method, seed, backend)
         log.manifest["hparams"]["checkpoints"] = ckpt
 
         step_fn = jax.jit(env.step)
@@ -367,7 +367,8 @@ def _record_match(sampled, records):
     pool.update_win(entry["id"], float(np.mean(wins)))
 
 
-def _save_checkpoints(run_dir, p_params, e_params, exploiter_params, hidden, n_pursuers, method, seed):
+def _save_checkpoints(run_dir, p_params, e_params, exploiter_params, hidden, n_pursuers, method, seed,
+                      backend="point_mass"):
     folder = Path(run_dir) / "checkpoints"
     folder.mkdir(parents=True, exist_ok=True)
     paths = {}
@@ -377,7 +378,7 @@ def _save_checkpoints(run_dir, p_params, e_params, exploiter_params, hidden, n_p
         path = folder / f"{name}.msgpack"
         path.write_bytes(serialization.to_bytes(params))
         paths[name] = str(path)
-    meta = {"hidden": hidden, "n_pursuers": n_pursuers, "method": method, "seed": seed}
+    meta = {"hidden": hidden, "n_pursuers": n_pursuers, "method": method, "seed": seed, "backend": backend}
     (folder / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return paths
 

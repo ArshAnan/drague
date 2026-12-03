@@ -1,6 +1,10 @@
 """Cross-play learned pursuers against learned evaders and write Elo.
 
     uv run python scripts/eval_matrix.py --runs results/<run_a> results/<run_b>
+    uv run python scripts/eval_matrix.py --runs ... --backend crazyflow   # override the runs' backend
+
+By default the matches use the physics backend the runs were trained on (checkpoint meta;
+runs saved before that field existed are point-mass).
 """
 
 import argparse
@@ -40,14 +44,23 @@ def main():
     ap.add_argument("--runs", nargs="+", required=True)
     ap.add_argument("--episodes", type=int, default=32)
     ap.add_argument("--worlds", type=int, default=8)
+    ap.add_argument("--backend", default=None, choices=["point_mass", "crazyflow"],
+                    help="physics for the matches (default: the backend the runs were trained on)")
+    ap.add_argument("--device", default="cpu", choices=["cpu", "gpu"])
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     loaded = [_load(Path(path)) for path in args.runs]
     n_pursuers = loaded[0][0]["n_pursuers"]
     if any(meta["n_pursuers"] != n_pursuers for meta, *_ in loaded):
         raise SystemExit("all runs must use the same team size")
+    backend = args.backend
+    if backend is None:
+        trained_on = {meta.get("backend", "point_mass") for meta, *_ in loaded}
+        if len(trained_on) > 1:
+            raise SystemExit(f"runs were trained on different backends {sorted(trained_on)}; pass --backend")
+        backend = trained_on.pop()
     cfg = GameConfig(n_pursuers=n_pursuers)
-    env = TrackingEnv(cfg, n_worlds=args.worlds)
+    env = TrackingEnv(cfg, backend=backend, n_worlds=args.worlds, device=args.device)
     nets = [net for _, net, _, _ in loaded]
 
     def role_fn(params, net, pursuer: bool):
@@ -73,7 +86,7 @@ def main():
     del nets
     result = cross_play(env, jax.random.PRNGKey(0), pursuers, evaders, args.episodes, cfg.max_steps)
     out = Path(args.out) if args.out else Path(args.runs[0]).parent / "cross_play.json"
-    out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    out.write_text(json.dumps({"backend": backend, **result}, indent=2) + "\n", encoding="utf-8")
     print(out)
 
 

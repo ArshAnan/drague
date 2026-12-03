@@ -62,7 +62,7 @@ v0 is fully observable. A limited sensing radius is an open question (section 6)
 - Speed is capped after integration.
 - Actions for crashed drones are ignored.
 
-For the Crazyflow backend we'll map the same 3-vector onto Crazyflie commands (most likely a velocity/acceleration setpoint through state control), so policies and training code don't change.
+The Crazyflow backend (`physics/crazyflow.py`) maps the same 3-vector onto a Crazyflie state-control setpoint, so policies and training code don't change. Each policy step it caps and scales the action as above, integrates it into the previous velocity setpoint (clipped to max speed) and position setpoint, and runs 25 physics ticks at 500 Hz. A zero action holds the current setpoint, i.e. hovers. Crashed drones are frozen at their last pose.
 
 ## 5. Environment API (the contract between env and training code)
 
@@ -95,5 +95,5 @@ The env knows nothing about which policy controls which side. The league code pi
 1. **Early termination.** Should an episode end once the outcome is mathematically decided (e.g. tracked ≥ 50% already)? It saves compute, but changes the learning signal late in episodes.
 2. **Observability.** Full observability (v0) vs a sensing radius for teammates/evader. Partial observability makes teamwork matter more but makes learning harder.
 3. **Balance per team size.** Scripted pursuers (`scripted.standoff_pursuers`) vs a fleeing evader win 2% / 5% / 28% / 51% for P = 2 / 3 / 4 / 8. We should tune evader speed per team size so self-play sits near 50/50 at the middle budget.
-4. **Crazyflow action mapping.** State control (position/velocity setpoints, easiest to learn) vs attitude control (more agile, harder). Decide after the spike.
+4. ~~**Crazyflow action mapping.**~~ Decided: state control (2026-11-05 spike; implemented in PR #2, 2026-12-03). Attitude control stays an option if state control turns out too sluggish.
 5. **Shaping coefficient.** Raised from 0.1 to 1.0 on 2026-11-12: with 0.1, three pursuers never learned to track even a motionless evader. Still to check: that turning it off doesn't change who wins in self-play, only how fast learning goes.

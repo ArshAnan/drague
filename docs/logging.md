@@ -61,7 +61,7 @@ Written at the start and updated when the run closes.
 - `schema_version`, `run_id`, `started_at`, `ended_at`, `wall_s`, `command`
 - `git_commit`, `git_dirty` (a dirty tree is recorded as dirty)
 - `host`, `platform`, `device`, `jax_version`, `drague_version`
-- `method`, `seed`, `backend` (`point_mass` or, later, `crazyflow`), `n_worlds`, `n_episodes`
+- `method`, `seed`, `backend` (`point_mass` or `crazyflow`), `n_worlds`, `n_episodes`
 - `pursuer_policy`, `evader_policy` (function name, or a checkpoint id once training exists)
 - `game`: every field of `GameConfig`
 - `budget.env_steps_main`, `budget.env_steps_exploiter`, `budget.env_steps_total` (exploiter steps count toward the equal-compute budget)

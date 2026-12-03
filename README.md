@@ -14,21 +14,25 @@ frozen team, alongside Elo and cross-play.
 src/drague/
   config.py            all game numbers (GameConfig)
   rules.py             spawn, tracking, crashes, outcome, rewards, observations (pure NumPy/JAX functions)
+  env.py               TrackingEnv: batched reset/step over either physics backend
   physics/point_mass.py  simple drone model, for fast development and as a fallback
+  physics/crazyflow.py   Crazyflie dynamics via Crazyflow (state control, so_rpy)
+  algos/               MAPPO, policy network, PFSP opponent pool
+  train.py, eval.py    training loop for one cell; cross-play and Elo
   scripted.py          hand-written pursuers/evaders: sanity checks and held-out opponents
 tests/                 run on NumPy and JAX
 scripts/spike_crazyflow.py   week-1 check of Crazyflow + throughput measurement
 scripts/train.py             train one cell (method, team size, budget, seed)
 scripts/gate.py              exploration gate: pursuers alone vs a motionless evader
+scripts/eval_matrix.py       cross-play saved runs against each other
 cluster/spike.sbatch         Empire AI (Slurm) job for the spike
 cluster/train.sbatch         Empire AI job array for the method x team size x seed grid
 docs/game_spec.md            the game rules and the env API both of us code against
 EXPERIMENTS.md               running log of what we ran and what we learned
 ```
 
-Coming next:
-- Env side: `TrackingEnv` (the batched reset/step wrapper) and the Crazyflow physics backend.
-- Training side: `algos/`, `league/` and `eval/`.
+Every training and eval script takes `--backend point_mass|crazyflow` (default `point_mass`) and
+`--device cpu|gpu`. Checkpoints record their backend, and `eval_matrix.py` plays on it unless told otherwise.
 
 ## Setup
 
