@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from drague.config import GameConfig  # noqa: E402
 from drague.rollout import SCRIPTED, record_scripted_run  # noqa: E402
 
 
@@ -30,7 +31,12 @@ def main():
     ap.add_argument("--trajectories", type=int, default=8)
     ap.add_argument("--video-episodes", default="first", choices=["first", "all", "none"])
     ap.add_argument("--results", default="results")
+    ap.add_argument("--evader-max-speed", type=float, default=None,
+                    help="evader speed cap in m/s; must be above the pursuer cap of 1.0 (default 1.3)")
     args = ap.parse_args()
+    cfg_kwargs = {"n_pursuers": args.n_pursuers}
+    if args.evader_max_speed is not None:
+        cfg_kwargs["evader_max_speed"] = args.evader_max_speed
 
     run_dir = record_scripted_run(
         pursuer=args.pursuer,
@@ -43,6 +49,7 @@ def main():
         n_trajectories=args.trajectories,
         video=args.video_episodes,
         results_dir=args.results,
+        cfg=GameConfig(**cfg_kwargs),
         command=" ".join(sys.argv),
     )
     summary_path = run_dir / "summary.json"

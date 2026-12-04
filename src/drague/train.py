@@ -36,12 +36,13 @@ from drague.algos.policy import ActorCritic
 from drague.config import GameConfig
 from drague.env import OUTCOME_NAMES, TrackingEnv, finished_records
 from drague.eval import play_matches
-from drague.logbook import RunLog
+from drague.logbook import RunLog, note_experiment
 from drague.rollout import SCRIPTED
 from drague.video import render_episode
 
 SMOKE_STEPS = 4096
 PAPER_STEPS = 2_000_000
+METHODS = ("selfplay", "pfsp", "league")
 _INFO_KEYS = (
     "pursuers_win", "tracked_fraction", "outcome_code", "length_steps", "tracked_steps",
     "time_to_first_track_steps", "pursuer_oob", "pursuer_collision", "evader_oob",
@@ -77,6 +78,7 @@ def train(
     backend: str = "point_mass",
     device: str = "cpu",
     results_dir: str | Path = "results",
+    run_id: str | None = None,
     cfg: GameConfig | None = None,
     exploiter_fraction: float = 0.2,
     measure_exploitability: bool | None = None,
@@ -86,11 +88,12 @@ def train(
     hidden: int = 64,
     eval_episodes: int = 16,
     pool_cap: int = 32,
-    scripted_fraction: float = 0.0,
+    scripted_fraction: float = 0.25,
 ) -> Path:
-    """`scripted_fraction` of the worlds play a scripted evader (half `idle`, half `flee`) whenever
-    the pursuer is the learner, in every method. Those worlds count toward the env-step budget,
-    feed only the pursuer update, and are left out of the headline metrics and PFSP win rates."""
+    """`scripted_fraction` of the total env-step budget is pursuer-only practice against a scripted
+    evader (half `idle`, half `flee`), in every method. Those steps feed only the pursuer update
+    and stay out of the headline metrics and PFSP win rates. The rest of the budget is the method:
+    self-play, PFSP, or league, with the league exploiter taking `exploiter_fraction` of that rest."""
     if method not in {"selfplay", "pfsp", "league"}:
         raise ValueError(f"unknown method {method!r}")
     if not 0.0 <= scripted_fraction < 1.0:
@@ -109,7 +112,7 @@ def train(
 
     env = TrackingEnv(cfg, backend=backend, n_worlds=n_worlds, device=device)
     net = ActorCritic(hidden=hidden)
-    scripted_source, no_scripted = _evader_sources(n_worlds, scripted_fraction)
+    scripted_source, no_scripted = _evader_sources(n_worlds, 1.0)
     optimizer = make_optimizer()
     key = jax.random.PRNGKey(seed)
     key, k_reset, k_p, k_e = jax.random.split(key, 4)
@@ -119,21 +122,26 @@ def train(
     e_params, e_opt = init_role(k_e, net, obs["self"][:, P:P + 1], obs["others"][:, P:P + 1])
     exploiter_params, exploiter_opt = e_params, e_opt
 
-    exp_budget = int(round(budget_steps * exploiter_fraction)) if method == "league" else 0
-    exp_budget -= exp_budget % n_worlds
-    main_budget = budget_steps - exp_budget
+    scripted_budget = _align(int(round(budget_steps * scripted_fraction)), n_worlds)
+    method_budget = budget_steps - scripted_budget
+    exp_share = exploiter_fraction if method == "league" else 0.0
+    exp_budget = _align(int(round(method_budget * exp_share)), n_worlds)
+    main_budget = method_budget - exp_budget
     window = max(exp_budget // 4, n_worlds * cfg.max_steps) if exp_budget else n_worlds * cfg.max_steps
 
     pool_p, pool_e = CheckpointPool(pool_cap), CheckpointPool(pool_cap)
     pool_p.add(p_params, 0.5)
     pool_e.add(e_params, 0.5)
     rng = np.random.default_rng(seed)
-    main_steps = exp_steps = 0
+    scripted_steps = main_steps = exp_steps = 0
     episode_id = 0
     last_reset = 0
     last_save = 0
+    mid_saved = False
     save_every = n_worlds * cfg.max_steps
     started = time.perf_counter()
+    ckpt_meta = _checkpoint_meta(
+        hidden, net.log_std_min, cfg.n_pursuers, cfg.evader_max_speed, method, seed, backend)
     hparams = {
         "budget_env_steps": budget_steps,
         "learning_rate": LEARNING_RATE,
@@ -143,10 +151,12 @@ def train(
         "max_grad_norm": MAX_GRAD_NORM,
         "hidden": hidden,
         "log_std_min": net.log_std_min,
-        "exploiter_fraction": exploiter_fraction if method == "league" else 0.0,
+        "exploiter_fraction": exp_share,
         "pool_cap": pool_cap,
         "scripted_fraction": scripted_fraction,
-        "scripted_worlds": int((np.asarray(scripted_source) != EVADER_LEARNED).sum()),
+        "scripted_budget": scripted_budget,
+        "main_budget": main_budget,
+        "exploiter_budget": exp_budget,
         "save_every": save_every,
         "rollout_steps": cfg.max_steps,
     }
@@ -165,15 +175,15 @@ def train(
         n_episodes=0,
         hparams=hparams,
         command=command,
+        run_id=run_id,
     ) as log:
-        while main_steps + exp_steps < budget_steps:
-            phase = _phase(method, main_steps, exp_steps, main_budget, exp_budget)
-            horizon = _horizon(phase, main_steps, exp_steps, main_budget, exp_budget,
-                               budget_steps, n_worlds, cfg.max_steps)
-            if horizon < 1 and method == "league":
-                phase = "main" if phase == "exploiter" else "exploiter"
-                horizon = _horizon(phase, main_steps, exp_steps, main_budget, exp_budget,
-                                   budget_steps, n_worlds, cfg.max_steps)
+        while scripted_steps + main_steps + exp_steps < budget_steps:
+            phase = _phase(scripted_steps, main_steps, exp_steps, scripted_budget, main_budget, exp_budget)
+            if phase is None:
+                break
+            horizon = _horizon(
+                phase, scripted_steps, main_steps, exp_steps, scripted_budget, main_budget, exp_budget,
+                budget_steps, n_worlds, cfg.max_steps)
             if horizon < 1:
                 break
             opponent_id = "latest"
@@ -181,7 +191,13 @@ def train(
             update_p = update_e = False
             update_e_params, update_e_opt = e_params, e_opt
             sampled = None
-            if phase == "exploiter":
+            source = no_scripted
+            if phase == "scripted":
+                pursuer_used, evader_used = p_params, e_params
+                update_p = True
+                opponent_id = "scripted"
+                source = scripted_source
+            elif phase == "exploiter":
                 if exp_steps == last_reset:
                     key, k_init = jax.random.split(key)
                     obs_now = env.observe(state)
@@ -238,7 +254,6 @@ def train(
                     sampled = (pool_p, entry)
                     opponent_id = f"pursuer_{entry['id']}" if entry is not None else "latest"
 
-            source = scripted_source if update_p else no_scripted
             key, state, frames, p_boot, e_boot = collect_rollout(
                 key, state, pursuer_used, evader_used, horizon, env, net, source)
             metrics = {}
@@ -255,9 +270,11 @@ def train(
                     e_params, e_opt = new_e, new_opt
                 if not metrics:
                     metrics = e_metrics
-            taken_before = main_steps + exp_steps
+            taken_before = scripted_steps + main_steps + exp_steps
             taken = horizon * n_worlds
-            if learner == "exploiter":
+            if phase == "scripted":
+                scripted_steps += taken
+            elif phase == "exploiter":
                 exp_steps += taken
                 if exp_steps - last_reset >= window:
                     last_reset = exp_steps
@@ -265,18 +282,30 @@ def train(
                 main_steps += taken
             records = _log_frames(log, frames, taken_before, learner, episode_id, source)
             episode_id += len(records)
-            _log_metrics(log, records, metrics, main_steps + exp_steps, episode_id, started, opponent_id)
-            if learner == "main" and method != "selfplay":
+            total_steps = scripted_steps + main_steps + exp_steps
+            _log_metrics(log, records, metrics, total_steps, episode_id, started, opponent_id)
+            if phase == "main" and method != "selfplay":
                 _record_match(sampled, records)
                 if main_steps - last_save >= save_every:
                     pool_p.add(p_params, 0.5)
                     pool_e.add(e_params, 0.5)
                     last_save = main_steps
+            if not mid_saved and total_steps >= budget_steps / 2:
+                _save_checkpoints(
+                    log.run_dir, {"pursuer": p_params, "evader": e_params},
+                    {**ckpt_meta, "snapshot": "mid"}, subdir="checkpoints/mid")
+                mid_saved = True
+            log.manifest["steps_taken_scripted"] = scripted_steps
+            log.manifest["steps_taken_main"] = main_steps
+            log.manifest["steps_taken_exploiter"] = exp_steps
 
+        log.manifest["steps_taken_scripted"] = scripted_steps
         log.manifest["steps_taken_main"] = main_steps
         log.manifest["steps_taken_exploiter"] = exp_steps
-        ckpt = _save_checkpoints(log.run_dir, p_params, e_params, exploiter_params if method == "league" else None,
-                                 hidden, cfg.n_pursuers, method, seed, backend)
+        roles = {"pursuer": p_params, "evader": e_params}
+        if method == "league":
+            roles["exploiter"] = exploiter_params
+        ckpt = _save_checkpoints(log.run_dir, roles, ckpt_meta)
         log.manifest["hparams"]["checkpoints"] = ckpt
 
         step_fn = jax.jit(env.step)
@@ -284,38 +313,80 @@ def train(
             env, key, net, p_params, log, step_fn, eval_episodes, video, cfg)
         _render_match(env, key, net, p_params, e_params, log, step_fn, "learned", video)
         if measure_exploitability and fresh_steps >= n_worlds:
-            key = _fresh_exploiter(
+            key, fresh_params = _fresh_exploiter(
                 env, key, net, p_params, optimizer, fresh_steps, log, step_fn, eval_episodes, hidden)
+            fresh_paths = _save_checkpoints(
+                log.run_dir, {"fresh_exploiter": fresh_params}, ckpt_meta)
+            ckpt.update(fresh_paths)
+            log.manifest["hparams"]["checkpoints"] = ckpt
 
     return log.run_dir
 
 
-def _horizon(phase, main_steps, exp_steps, main_budget, exp_budget, budget_steps, n_worlds, max_steps):
-    remaining_total = budget_steps - main_steps - exp_steps
-    remaining_phase = (exp_budget - exp_steps) if phase == "exploiter" else (main_budget - main_steps)
+def train_experiment(experiment: str | Path, methods: tuple[str, ...] = METHODS, **kwargs) -> list[Path]:
+    """Train each method into `<experiment>/<method>/` and record `experiment.json`."""
+    experiment = Path(experiment)
+    for method in methods:
+        if method not in METHODS:
+            raise ValueError(f"unknown method {method!r}")
+    kwargs.pop("method", None)
+    kwargs.pop("results_dir", None)
+    kwargs.pop("run_id", None)
+    cfg = kwargs.get("cfg") or GameConfig(n_pursuers=kwargs.get("n_pursuers", 3))
+    kwargs["cfg"] = cfg
+    budget = kwargs.get("budget", "smoke")
+    seed = kwargs.get("seed", 0)
+    backend = kwargs.get("backend", "point_mass")
+    runs = []
+    for method in methods:
+        dest = experiment / method
+        if dest.exists():
+            raise FileExistsError(f"{dest} already exists")
+        note_experiment(
+            experiment, method=method, n_pursuers=cfg.n_pursuers, seed=seed,
+            evader_max_speed=cfg.evader_max_speed, backend=backend, budget=budget)
+        runs.append(train(method=method, results_dir=experiment, run_id=method, **kwargs))
+    return runs
+
+
+def _align(steps: int, n_worlds: int) -> int:
+    """Round an env-step budget down to a whole number of batched steps."""
+    return int(steps) - (int(steps) % n_worlds)
+
+
+def _horizon(phase, scripted_steps, main_steps, exp_steps, scripted_budget, main_budget, exp_budget,
+             budget_steps, n_worlds, max_steps):
+    taken = scripted_steps + main_steps + exp_steps
+    remaining_total = budget_steps - taken
+    remaining_phase = {
+        "scripted": scripted_budget - scripted_steps,
+        "main": main_budget - main_steps,
+        "exploiter": exp_budget - exp_steps,
+    }[phase]
     return min(max_steps, remaining_total // n_worlds, max(remaining_phase, 0) // n_worlds)
 
 
-def _phase(method, main_steps, exp_steps, main_budget, exp_budget) -> str:
-    if method != "league" or exp_budget <= 0:
-        return "main"
-    if main_steps == 0 and exp_steps == 0:
-        return "main"
-    if exp_steps >= exp_budget:
-        return "main"
-    if main_steps >= main_budget:
-        return "exploiter"
-    main_frac = main_steps / main_budget if main_budget else 1.0
-    exp_frac = exp_steps / exp_budget
-    return "exploiter" if exp_frac <= main_frac else "main"
+def _phase(scripted_steps, main_steps, exp_steps, scripted_budget, main_budget, exp_budget) -> str | None:
+    """The bucket furthest behind its target. Ties prefer main, then scripted, then the exploiter."""
+    options = []
+    if scripted_budget > 0 and scripted_steps < scripted_budget:
+        options.append((scripted_steps / scripted_budget, 1, "scripted"))
+    if main_budget > 0 and main_steps < main_budget:
+        options.append((main_steps / main_budget, 0, "main"))
+    if exp_budget > 0 and exp_steps < exp_budget:
+        options.append((exp_steps / exp_budget, 2, "exploiter"))
+    if not options:
+        return None
+    options.sort()
+    return options[0][2]
 
 
 _SCRIPTED_NAMES = {EVADER_IDLE: "idle", EVADER_FLEE: "flee"}
 
 
 def _evader_sources(n_worlds: int, fraction: float):
-    """Per-world evader source with `fraction` of worlds scripted (alternating idle, flee), and
-    an all-learned array for rollouts where the pursuer is not learning."""
+    """Per-world evader source. `fraction` of the worlds alternate `idle` and `flee`; the rest
+    play the learned evader. The second return is an all-learned source for method rollouts."""
     n_scripted = int(round(n_worlds * fraction))
     if fraction > 0.0 and n_scripted == 0:
         n_scripted = 1
@@ -341,9 +412,18 @@ def _log_frames(log: RunLog, frames, steps_before: int, learner: str, episode_id
 
 def _log_metrics(log, records, metrics, env_steps, episode_id, started, opponent_id):
     learned = [record for record in records if not record.get("evader_scripted")]
-    cited = [record for record in learned if record.get("learner") != "exploiter"] or learned or records
+    cited = [record for record in learned if record.get("learner") != "exploiter"] or learned
     wall = time.perf_counter() - started
-    row = log.metrics_record(cited, env_steps=env_steps, episodes_so_far=episode_id, wall_s=wall)
+    if cited:
+        row = log.metrics_record(cited, env_steps=env_steps, episodes_so_far=episode_id, wall_s=wall)
+    else:
+        row = {
+            "env_steps": env_steps,
+            "episodes": episode_id,
+            "interval_episodes": 0,
+            "wall_s": round(wall, 3),
+            "env_steps_per_s": round(env_steps / wall, 3) if wall > 0 else 0.0,
+        }
     for key in ("policy_loss", "value_loss", "entropy"):
         if key in metrics:
             row[key] = float(metrics[key])
@@ -367,18 +447,30 @@ def _record_match(sampled, records):
     pool.update_win(entry["id"], float(np.mean(wins)))
 
 
-def _save_checkpoints(run_dir, p_params, e_params, exploiter_params, hidden, n_pursuers, method, seed,
-                      backend="point_mass"):
-    folder = Path(run_dir) / "checkpoints"
+def _checkpoint_meta(hidden, log_std_min, n_pursuers, evader_max_speed, method, seed, backend,
+                     snapshot="final"):
+    return {
+        "hidden": int(hidden),
+        "log_std_min": float(log_std_min),
+        "n_pursuers": int(n_pursuers),
+        "evader_max_speed": float(evader_max_speed),
+        "method": method,
+        "seed": int(seed),
+        "backend": backend,
+        "snapshot": snapshot,
+    }
+
+
+def _save_checkpoints(run_dir, roles: dict, meta: dict, subdir: str = "checkpoints"):
+    folder = Path(run_dir) / subdir
     folder.mkdir(parents=True, exist_ok=True)
     paths = {}
-    for name, params in (("pursuer", p_params), ("evader", e_params), ("exploiter", exploiter_params)):
+    for name, params in roles.items():
         if params is None:
             continue
         path = folder / f"{name}.msgpack"
         path.write_bytes(serialization.to_bytes(params))
         paths[name] = str(path)
-    meta = {"hidden": hidden, "n_pursuers": n_pursuers, "method": method, "seed": seed, "backend": backend}
     (folder / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return paths
 
@@ -427,7 +519,9 @@ def _evaluate_held_out(env, key, net, p_params, log, step_fn, n_episodes, video,
         result = play_matches(env, key, act, n_episodes, cfg.max_steps, step_fn=step_fn)
         key, _ = jax.random.split(key)
         log.log_eval({
-            "step": log.manifest.get("steps_taken_main", 0) + log.manifest.get("steps_taken_exploiter", 0),
+            "step": (log.manifest.get("steps_taken_scripted", 0)
+                     + log.manifest.get("steps_taken_main", 0)
+                     + log.manifest.get("steps_taken_exploiter", 0)),
             "kind": "held_out",
             "opponent": name,
             **result,
@@ -575,4 +669,4 @@ def _fresh_exploiter(env, key, net, p_params, optimizer, budget, log, step_fn, e
         "exploiter_budget": budget,
         **result,
     }, step=2)
-    return key
+    return key, params

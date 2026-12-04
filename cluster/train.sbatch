@@ -26,7 +26,8 @@
 #   sbatch --gpus-per-node=1 cluster/train.sbatch                 # on GPU (also set JAX_PLATFORMS=cuda)
 #
 # Watch:  squeue -u $USER ;  tail -f slurm-<jobid>_<task>.out
-# Collect: cat results/slurm_<jobid>/*/index.jsonl > results/slurm_<jobid>/index.jsonl
+# Collect one seed with: uv run python scripts/eval_matrix.py --runs results/slurm_<jobid>/p3_s0
+# That writes results/slurm_<jobid>/p3_s0/cross_play.json next to selfplay/, pfsp/, and league/.
 #
 # Variables (export them or put them before `sbatch`; sbatch passes the environment through):
 #   METHODS    space-separated, default "selfplay pfsp league"
@@ -36,7 +37,8 @@
 #   WORLDS     parallel worlds; empty = train.py's default for that budget
 #   VIDEO      first | all | none, default none (rendering costs CPU time on the cluster)
 #   EXPLOIT    1 = measure exploitability with a fresh evader after training, 0 = skip. Default 1.
-#   SCRIPTED   fraction of worlds with a scripted idle/flee evader while the pursuer learns, default 0.25
+#   SCRIPTED   fraction of total env steps where the pursuer trains against idle/flee, default 0.25
+#   EVADER_SPEED  evader max speed in m/s; empty keeps the GameConfig default of 1.3
 #   JAX_PLATFORMS  cpu (default) or cuda
 #   DRY_RUN    1 = print the command and exit
 #
@@ -93,15 +95,16 @@ if [[ ! -x "$python" ]]; then
 fi
 
 job="${SLURM_ARRAY_JOB_ID:-local}"
-results="results/slurm_${job}/${method}_p${n_pursuers}_s${seed}"
+experiment="results/slurm_${job}/p${n_pursuers}_s${seed}"
 cmd=("$python" scripts/train.py
      --method "$method" --n-pursuers "$n_pursuers" --seed "$seed"
-     --budget "$budget" --video "$video" --results "$results"
+     --budget "$budget" --video "$video" --experiment "$experiment"
      --scripted-fraction "$scripted")
 if [[ -n "${WORLDS:-}" ]]; then cmd+=(--worlds "$WORLDS"); fi
+if [[ -n "${EVADER_SPEED:-}" ]]; then cmd+=(--evader-max-speed "$EVADER_SPEED"); fi
 if [[ "$exploit" == 1 ]]; then cmd+=(--exploitability); else cmd+=(--no-exploitability); fi
 
-echo "task $task/$((n_cells - 1)): method=$method n_pursuers=$n_pursuers seed=$seed budget=$budget scripted=$scripted"
+echo "task $task/$((n_cells - 1)): method=$method n_pursuers=$n_pursuers seed=$seed budget=$budget scripted=$scripted evader_speed=${EVADER_SPEED:-default}"
 echo "host $(hostname)  commit $(git rev-parse --short HEAD 2>/dev/null || echo '?')$(git diff --quiet 2>/dev/null || echo ' (dirty)')  jax_platforms=$JAX_PLATFORMS"
 echo "${cmd[*]}"
 [[ "${DRY_RUN:-0}" == 1 ]] && exit 0

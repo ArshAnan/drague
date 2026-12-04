@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from drague.config import GameConfig
-from drague.logbook import EPISODE_FIELDS, LOSS_OUTCOMES, WIN_OUTCOMES
+from drague.logbook import EPISODE_FIELDS, LOSS_OUTCOMES, WIN_OUTCOMES, note_experiment
 from drague.rollout import outcome_labels, record_scripted_run
 from drague.video import render_episode
 
@@ -83,6 +84,8 @@ def test_rollout_writes_the_schema(tmp_path):
     assert metrics[0]["episodes"] == 2
     assert metrics[0]["env_steps"] == env_steps
     assert "pursuer_win_rate_se" in metrics[0]
+    assert "timeout_win_rate" in metrics[0]
+    assert "evader_crash_rate" in metrics[0]
 
     summary = json.loads((run / "summary.json").read_text())
     assert summary["n_episodes"] == 2
@@ -165,3 +168,15 @@ def test_exploiter_steps_are_not_added_twice(tmp_path):
     assert manifest["budget"]["env_steps_total"] == 8
     assert summary["pursuer_win_rate"] == 1.0
     assert summary["n_exploiter_episodes"] == 1
+
+
+def test_experiment_records_each_method_and_refuses_a_mismatch(tmp_path):
+    kwargs = dict(n_pursuers=3, seed=0, evader_max_speed=1.3, backend="point_mass", budget=4_000_000)
+    first = note_experiment(tmp_path, method="selfplay", **kwargs)
+    second = note_experiment(tmp_path, method="league", **kwargs)
+    assert first["methods"] == ["selfplay"]
+    assert second["methods"] == ["selfplay", "league"]
+    saved = json.loads((tmp_path / "experiment.json").read_text())
+    assert saved["methods"] == ["selfplay", "league"]
+    with pytest.raises(ValueError):
+        note_experiment(tmp_path, method="pfsp", **{**kwargs, "seed": 1})

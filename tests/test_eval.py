@@ -6,7 +6,7 @@ import numpy as np
 
 from drague.config import GameConfig
 from drague.env import TrackingEnv
-from drague.eval import bradley_terry, cross_play
+from drague.eval import bradley_terry, cross_play, discover_runs
 from drague import scripted
 
 
@@ -36,3 +36,20 @@ def test_scripted_cross_play_matrix():
     assert matrix.shape == (2, 2)
     assert np.all(np.isfinite(matrix))
     assert np.all(np.isfinite(result["pursuer_elo"]))
+    rates = sum(np.asarray(result[name]) for name in (
+        "timeout_win_rate", "evader_crash_rate", "pursuers_wiped_rate", "timeout_loss_rate"))
+    assert rates.shape == (2, 2)
+    assert np.allclose(rates, 1.0)
+    assert np.all(np.isfinite(result["pursuer_win_elo"]))
+
+
+def test_experiment_directory_lists_methods_in_order(tmp_path):
+    for name in ("league", "notes", "pfsp", "selfplay"):
+        folder = tmp_path / name
+        if name == "notes":
+            folder.mkdir()
+            continue
+        (folder / "checkpoints").mkdir(parents=True)
+        (folder / "checkpoints" / "meta.json").write_text("{}", encoding="utf-8")
+    assert [path.name for path in discover_runs(tmp_path)] == ["selfplay", "pfsp", "league"]
+    assert discover_runs(tmp_path / "pfsp") == [tmp_path / "pfsp"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 
 import numpy as np
 
@@ -48,12 +49,27 @@ def play_matches(env, key, action_fn, n_episodes: int, horizon: int, step_fn=Non
                     outcomes[record["outcome"]] += 1
             if len(wins) >= n_episodes:
                 break
+    n = len(wins)
     return {
-        "n_episodes": len(wins),
+        "n_episodes": n,
         "pursuer_win_rate": float(np.mean(wins)) if wins else 0.0,
         "tracked_fraction": float(np.mean(tracked)) if tracked else 0.0,
         "outcome_counts": dict(outcomes),
+        **_outcome_rates(outcomes, n),
     }
+
+
+def _outcome_rates(outcomes: Counter, n: int) -> dict[str, float]:
+    """Share of episodes in each terminal outcome. The four rates sum to 1 when n > 0."""
+    names = {
+        "timeout_win": "timeout_win_rate",
+        "evader_crashed": "evader_crash_rate",
+        "pursuers_wiped": "pursuers_wiped_rate",
+        "timeout_loss": "timeout_loss_rate",
+    }
+    if n <= 0:
+        return {name: 0.0 for name in names.values()}
+    return {name: outcomes.get(outcome, 0) / n for outcome, name in names.items()}
 
 
 def cross_play(env, key, pursuers: list, evaders: list, n_episodes: int, horizon: int):
@@ -62,12 +78,18 @@ def cross_play(env, key, pursuers: list, evaders: list, n_episodes: int, horizon
     Each action_fn returns a full `(W, D, 3)` action with the other role's rows ignored
     by the caller. `combine(pursuer_fn, evader_fn)` is applied here: pursuer rows from the
     pursuer function, the evader row from the evader function.
+
+    Elo (`pursuer_elo`, `evader_elo`) is fit to timeout wins, which are tracking wins.
+    `pursuer_win_elo` is the same fit on the raw win rate, which also counts evader crashes.
     """
     import jax
 
     P = env.cfg.n_pursuers
-    matrix = np.zeros((len(pursuers), len(evaders)))
-    tracked = np.zeros_like(matrix)
+    rate_keys = (
+        "pursuer_win_rate", "tracked_fraction", "timeout_win_rate", "evader_crash_rate",
+        "pursuers_wiped_rate", "timeout_loss_rate",
+    )
+    matrices = {name: np.zeros((len(pursuers), len(evaders))) for name in rate_keys}
     for i, (pname, p_fn) in enumerate(pursuers):
         for j, (ename, e_fn) in enumerate(evaders):
             def act(key, state, p_fn=p_fn, e_fn=e_fn):
@@ -78,14 +100,39 @@ def cross_play(env, key, pursuers: list, evaders: list, n_episodes: int, horizon
 
             result = play_matches(env, key, act, n_episodes, horizon)
             key, _ = jax.random.split(key)
-            matrix[i, j] = result["pursuer_win_rate"]
-            tracked[i, j] = result["tracked_fraction"]
-    p_elo, e_elo = bradley_terry(matrix)
+            for name in rate_keys:
+                matrices[name][i, j] = result[name]
+    p_elo, e_elo = bradley_terry(matrices["timeout_win_rate"])
+    p_win_elo, e_win_elo = bradley_terry(matrices["pursuer_win_rate"])
     return {
         "pursuers": [name for name, _ in pursuers],
         "evaders": [name for name, _ in evaders],
-        "pursuer_win_rate": matrix.tolist(),
-        "tracked_fraction": tracked.tolist(),
+        **{name: matrix.tolist() for name, matrix in matrices.items()},
         "pursuer_elo": p_elo.tolist(),
         "evader_elo": e_elo.tolist(),
+        "pursuer_win_elo": p_win_elo.tolist(),
+        "evader_win_elo": e_win_elo.tolist(),
     }
+
+
+METHOD_ORDER = ("selfplay", "pfsp", "league")
+
+
+def discover_runs(path: Path) -> list[Path]:
+    """The saved players inside `path`.
+
+    A method directory (one with `checkpoints/meta.json`) is itself. An experiment directory
+    expands to its method subdirectories, self-play then PFSP then league.
+    """
+    path = Path(path)
+    if (path / "checkpoints" / "meta.json").is_file():
+        return [path]
+    found = [
+        child for child in path.iterdir()
+        if child.is_dir() and (child / "checkpoints" / "meta.json").is_file()
+    ] if path.is_dir() else []
+    if not found:
+        raise FileNotFoundError(f"{path} has no checkpoints")
+    rank = {name: i for i, name in enumerate(METHOD_ORDER)}
+    found.sort(key=lambda child: (rank.get(child.name, len(rank)), child.name))
+    return found

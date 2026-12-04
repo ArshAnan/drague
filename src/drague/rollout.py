@@ -83,7 +83,7 @@ def _play_batch(cfg: GameConfig, pursuer_fn, evader_fn, n_worlds: int, rng: np.r
     n_pursuer_oob = np.zeros(W, np.int32)
     n_pursuer_col = np.zeros(W, np.int32)
     n_evader_oob = np.zeros(W, np.int32)
-    returns = np.zeros((W, 4), np.float64)
+    returns = np.zeros((W, len(rules.REWARD_TERMS)), np.float64)
     returns_check = np.zeros(W, np.float64)
     d_min_sum = np.zeros(W, np.float64)
     final_d_min = np.full(W, np.nan)

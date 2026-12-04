@@ -159,7 +159,8 @@ class TrackingEnv:
             "tracked_steps": tracked_steps, "first_track": first_track,
             "pursuer_oob": pursuer_oob, "pursuer_collision": pursuer_col,
             "evader_oob": evader_oob, "return_tracking": ret_t, "return_shaping": ret_s,
-            "return_crash": ret_c, "return_terminal": ret_term, "d_min_sum": d_min_sum,
+            "return_crash": ret_c, "return_terminal": ret_term,
+            "d_min_sum": d_min_sum,
             "min_sep": min_sep, "sat_p": sat_p, "live_p": live_p, "sat_e": sat_e, "live_e": live_e,
         }
         new_state = {

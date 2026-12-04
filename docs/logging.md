@@ -24,19 +24,43 @@ The clip is real time (20 fps, one frame per 50 ms policy step). It is an mp4 wh
 
 ## Directory layout
 
+One comparison lives in one experiment directory. Each method is a subdirectory with the
+same files a single run has always written. Cross-play reads the directory and writes
+`cross_play.json` beside the methods. Train all three with:
+
+```bash
+uv run python scripts/train_all.py --n-pursuers 3 --budget 4000000 --worlds 128 --seed 0
+uv run python scripts/eval_matrix.py --runs results/p3_s0
 ```
-results/
+
+```
+results/p3_s0/
+  experiment.json
   index.jsonl
-  <run_id>/
-    manifest.json
-    metrics.jsonl
-    episodes.jsonl
-    eval/<step>.json
-    trajectories/<step>.npz
-    trajectories/<step>.json
-    videos/ep<id>.mp4
-    summary.json
+  selfplay/
+  pfsp/
+  league/
+  cross_play.json
 ```
+
+`selfplay/`, `pfsp/`, and `league/` each contain:
+
+```
+  manifest.json
+  metrics.jsonl
+  episodes.jsonl
+  checkpoints/pursuer.msgpack
+  checkpoints/evader.msgpack
+  checkpoints/meta.json
+  eval/<step>.json
+  trajectories/<step>.npz
+  trajectories/<step>.json
+  videos/ep<id>.mp4
+  summary.json
+```
+
+League also writes `checkpoints/exploiter.msgpack`. A run started without `--experiment`
+still writes a single timestamped directory under `results/`.
 
 `<step>` is the checkpoint env-step, nine digits. Scripted runs use `000000000`. `<run_id>` starts with the UTC date and time, then the method, for example `2026-11-11_19-30-00_selfplay_p3_s0`. A scripted run also names the two policies: `2026-11-11_19-30-00_scripted_standoff_vs_flee_p3_s0`.
 

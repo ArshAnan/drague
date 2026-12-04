@@ -31,7 +31,9 @@ class GameConfig:
     tracking_radius: float = 0.6   # evader counts as "tracked" if any live pursuer is this close
     collision_radius: float = 0.15  # two pursuers closer than this both crash
 
-    # Movement limits (used by the point-mass backend; mirrored as action limits for Crazyflow)
+    # Movement limits (used by the point-mass backend; mirrored as action limits for Crazyflow).
+    # The evader is faster than a pursuer on purpose: one pursuer cannot win by chasing,
+    # so the team has to learn a strategy.
     pursuer_max_speed: float = 1.0
     evader_max_speed: float = 1.3
     pursuer_max_accel: float = 2.0
@@ -72,6 +74,8 @@ class GameConfig:
             raise ValueError("spawn height (plus jitter) must be inside the arena's vertical bounds")
         if self.spawn_ring_radius - xy_jitter - self.evader_spawn_halfwidth * sqrt(2) <= self.tracking_radius:
             raise ValueError("pursuers could spawn already tracking the evader")
+        if self.evader_max_speed <= self.pursuer_max_speed:
+            raise ValueError("evader must be faster than a pursuer")
         if self.n_pursuers > 1:
             slot_gap = 2 * self.spawn_ring_radius * sin(pi / self.n_pursuers)
             if slot_gap - 2 * self.spawn_jitter * sqrt(3) <= self.collision_radius:

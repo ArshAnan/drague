@@ -2,7 +2,8 @@
 
 A run is the unit you cite in the paper. `RunLog` writes a manifest (what was run, on which
 code, with which config), one JSON line per episode, a scalar curve, a sample of trajectories,
-an eval snapshot, and a one-row summary. `results/index.jsonl` lists every run.
+an eval snapshot, and a one-row summary. A run started on its own is listed in
+`results/index.jsonl`. A run inside an experiment directory is listed in that directory.
 """
 
 from __future__ import annotations
@@ -50,6 +51,8 @@ EPISODE_FIELDS = (
 # Interval means written to metrics.jsonl. `pursuers_win` on the episode becomes `pursuer_win_rate`.
 METRIC_FIELDS = (
     "pursuer_win_rate",
+    "timeout_win_rate",
+    "evader_crash_rate",
     "tracked_fraction",
     "return_total",
     "return_tracking",
@@ -100,6 +103,47 @@ def make_run_id(method: str, pursuer: str, evader: str, n_pursuers: int, seed: i
     return f"{_utc_stamp(when)}_{method}{matchup}_p{n_pursuers}_s{seed}"
 
 
+def note_experiment(folder: Path | str, *, method: str, n_pursuers: int, seed: int,
+                    evader_max_speed: float, backend: str, budget: int | str) -> dict:
+    """Record one method inside an experiment directory. Parallel runs lock the file.
+
+    The directory holds `<method>/` for each training run and, later, `cross_play.json`.
+    A second method with a different team size, seed, speed, backend, or budget is refused.
+    """
+    import fcntl
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "experiment.json"
+    budget_value = budget if isinstance(budget, str) else int(budget)
+    identity = {
+        "n_pursuers": int(n_pursuers),
+        "seed": int(seed),
+        "evader_max_speed": float(evader_max_speed),
+        "backend": backend,
+        "budget": budget_value,
+    }
+    with path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        handle.seek(0)
+        raw = handle.read()
+        data = json.loads(raw) if raw.strip() else {}
+        for key, value in identity.items():
+            if key in data and data[key] != value:
+                raise ValueError(
+                    f"experiment {folder} has {key}={data[key]!r}, this run has {value!r}")
+        data.update(identity)
+        methods = list(data.get("methods", []))
+        if method not in methods:
+            methods.append(method)
+        data["methods"] = methods
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps(data, indent=2) + "\n")
+        handle.flush()
+    return data
+
+
 def _git_info(cwd: Path | None = None) -> dict:
     """Commit hash and whether the tree has uncommitted changes. Null when git is unavailable."""
     def run(args):
@@ -138,9 +182,17 @@ def _mean_se(values: list[float]) -> tuple[float, float]:
     return mean, float(arr.std(ddof=1) / np.sqrt(n))
 
 
+_OUTCOME_RATES = {
+    "timeout_win_rate": "timeout_win",
+    "evader_crash_rate": "evader_crashed",
+}
+
+
 def _episode_metric(episode: dict, field: str) -> float:
     if field == "pursuer_win_rate":
         return 1.0 if episode["pursuers_win"] else 0.0
+    if field in _OUTCOME_RATES:
+        return 1.0 if episode.get("outcome") == _OUTCOME_RATES[field] else 0.0
     value = episode[field]
     if value is None:
         return float("nan")
@@ -223,6 +275,7 @@ class RunLog:
             "budget": {
                 "env_steps_main": 0,
                 "env_steps_exploiter": 0,
+                "env_steps_scripted": 0,
                 "env_steps_total": 0,
             },
             "hparams": hparams or {},
@@ -285,15 +338,18 @@ class RunLog:
         self.manifest["ended_at"] = ended.isoformat()
         self.manifest["wall_s"] = round((ended - started).total_seconds(), 3)
         summary = self.summary()
-        main_steps, exploiter_steps = self._step_budget()
+        main_steps, exploiter_steps, scripted_steps = self._step_budget()
+        total_steps = main_steps + exploiter_steps + scripted_steps
         self.manifest["budget"] = {
             "env_steps_main": main_steps,
             "env_steps_exploiter": exploiter_steps,
-            "env_steps_total": main_steps + exploiter_steps,
+            "env_steps_scripted": scripted_steps,
+            "env_steps_total": total_steps,
         }
         summary["env_steps_main"] = main_steps
         summary["env_steps_exploiter"] = exploiter_steps
-        summary["env_steps_total"] = main_steps + exploiter_steps
+        summary["env_steps_scripted"] = scripted_steps
+        summary["env_steps_total"] = total_steps
         (self.run_dir / "summary.json").write_text(
             json.dumps(to_jsonable(summary), indent=2) + "\n", encoding="utf-8")
         self._write_manifest()
@@ -309,18 +365,24 @@ class RunLog:
                  if ep.get("learner", "main") != "exploiter" and not ep.get("evader_scripted")]
         return cited or self.episodes
 
-    def _step_budget(self) -> tuple[int, int]:
-        """Env steps from the trainer's counters, or from logged episode lengths."""
+    def _step_budget(self) -> tuple[int, int, int]:
+        """Env steps (main, exploiter, scripted) from the trainer, or from episode lengths.
+
+        Scripted runs have no trainer counters. Their episodes are all main steps.
+        """
         if "steps_taken_main" in self.manifest:
-            return (int(self.manifest["steps_taken_main"]),
-                    int(self.manifest.get("steps_taken_exploiter", 0)))
+            return (
+                int(self.manifest["steps_taken_main"]),
+                int(self.manifest.get("steps_taken_exploiter", 0)),
+                int(self.manifest.get("steps_taken_scripted", 0)),
+            )
         main = exploiter = 0
         for ep in self.episodes:
             if ep.get("learner") == "exploiter":
                 exploiter += int(ep["length_steps"])
             else:
                 main += int(ep["length_steps"])
-        return main, exploiter
+        return main, exploiter, 0
 
     def summary(self) -> dict:
         episodes = self._cited_episodes()

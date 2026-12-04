@@ -26,7 +26,7 @@ Numbers below are the defaults in `src/drague/config.py`; change them there, not
   - Pursuers: 1.0 m/s, 2.0 m/s².
   - Evader: 1.3 m/s, 2.5 m/s².
 
-  The evader is faster, so pursuers need teamwork to win. These are the main knobs for balancing.
+  The evader is faster than a pursuer, so one pursuer cannot win by chasing and the team has to learn a strategy. A speed at or below the pursuer cap is rejected. These are the main knobs for balancing.
 
 ## 2. Rewards (zero-sum)
 

@@ -21,3 +21,11 @@ def test_defaults_valid_for_all_team_sizes():
 def test_rejects_unsafe_spawn(kwargs):
     with pytest.raises(ValueError):
         GameConfig(**kwargs)
+
+
+def test_evader_must_be_faster_than_a_pursuer():
+    GameConfig(evader_max_speed=1.3)
+    with pytest.raises(ValueError):
+        GameConfig(evader_max_speed=0.9)
+    with pytest.raises(ValueError):
+        GameConfig(evader_max_speed=1.0)
