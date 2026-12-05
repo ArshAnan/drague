@@ -57,14 +57,16 @@ The spike writes `results/spike_<host>_<time>.json`. Copy the key numbers into `
 
 ## Training grid on Empire AI
 
-Fill in `PARTITION`/`ACCOUNT` in `cluster/train.sbatch`, run `uv sync --extra gpu --extra dev` once on a
-login node, then from the repo root:
+The grid runs on CPU nodes. Fill in `PARTITION`/`ACCOUNT` in `cluster/train.sbatch`, run
+`uv sync --extra dev` once on a login node, then from the repo root:
 
 ```bash
-METHODS=selfplay PURSUERS=3 SEEDS=2 BUDGET=smoke sbatch --array=0-1 cluster/train.sbatch   # smoke test
-sbatch cluster/train.sbatch                                                                  # 3 methods x 3 sizes x 5 seeds
+BUDGET=smoke SEEDS=1 sbatch --array=0-2 cluster/train.sbatch   # smoke test: one tiny run per method
+sbatch cluster/train.sbatch                                    # 3 methods x P=3 x 5 seeds, 20M steps, point-mass
 ```
 
+Defaults match the 2026-11-27 runs: 20M env steps, W = 128, 25% scripted evaders, exploitability on.
+`BACKEND=crazyflow` and `PURSUERS="2 3 4"` switch the backend and team sizes (update `--array` to match).
 Each task writes to `results/slurm_<jobid>/<method>_p<P>_s<seed>/`. The header of the script lists every option.
 
 ## Conventions
