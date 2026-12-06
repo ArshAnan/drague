@@ -90,14 +90,29 @@ def train(
     exploit_checkpoints: int = 16,
     pool_cap: int = 32,
     scripted_fraction: float = 0.0,
+    pursuer_share: float = 0.5,
+    selfplay_both: bool = False,
 ) -> Path:
     """`scripted_fraction` of the worlds play a scripted evader (half `idle`, half `flee`) whenever
     the pursuer is the learner, in every method. Those worlds count toward the env-step budget,
     feed only the pursuer update, and are left out of the headline metrics and PFSP win rates.
 
+    Every method spends `pursuer_share` of the whole budget on rollouts where the main pursuer
+    learns, so the pursuer gets the same amount of practice (and of scripted evaders) in every
+    cell. The rest goes to the evader side: the main evader, plus the exploiter in league
+    (`exploiter_fraction`), so league takes its exploiter budget from the main evader, not the
+    pursuer. Self-play alternates which side learns; `selfplay_both=True` restores the old
+    self-play where both sides learn from every rollout (pursuer_share is then 1).
+
+    PFSP pools keep a snapshot after every update of that role, thinned to span the whole run
+    (see CheckpointPool), and store the learner's win rate against each entry.
+
     In league, the main pursuer's opponent on its learning rollouts is the current exploiter with
-    probability `exploiter_opponent_prob`, otherwise a PFSP draw from the evader pool. (Before
-    2026-12-05 this was a hard-coded 0.5, which left the pursuer almost no tracking signal.)
+    probability `exploiter_opponent_prob`, otherwise a PFSP draw from the evader pool. Each
+    exploiter trains for a quarter of the exploiter budget, then retires into the evader pool
+    (never thinned), so the main pursuer keeps facing past exploiters through PFSP. (Before
+    2026-12-05 the probability was a hard-coded 0.5; before 2026-12-06 retired exploiters were
+    discarded and league's main pursuer learned in 40% of rollouts instead of 50%.)
 
     Exploitability: a fresh evader trains against the frozen pursuer for `fresh_budget` env steps
     (default `fresh_fraction` of the budget) and is scored with mean actions over `exploit_episodes`
@@ -108,6 +123,9 @@ def train(
         raise ValueError("scripted_fraction must be in [0, 1)")
     if not 0.0 <= exploiter_opponent_prob <= 1.0:
         raise ValueError("exploiter_opponent_prob must be in [0, 1]")
+    evader_share = 1.0 - pursuer_share - (exploiter_fraction if method == "league" else 0.0)
+    if not 0.0 < pursuer_share < 1.0 or evader_share <= 0.0:
+        raise ValueError("pursuer_share (+ exploiter_fraction in league) must leave the main evader a share")
     if video not in {"first", "all", "none"}:
         raise ValueError(f"unknown video mode {video!r}")
     if backend not in {"point_mass", "crazyflow"}:
@@ -137,15 +155,17 @@ def train(
     main_budget = budget_steps - exp_budget
     window = max(exp_budget // 4, n_worlds * cfg.max_steps) if exp_budget else n_worlds * cfg.max_steps
 
-    pool_p, pool_e = CheckpointPool(pool_cap), CheckpointPool(pool_cap)
-    pool_p.add(p_params, 0.5)
-    pool_e.add(e_params, 0.5)
+    pool_p, pool_e = CheckpointPool(pool_cap, tag="pursuer"), CheckpointPool(pool_cap, tag="evader")
+    pool_p.offer(p_params)
+    pool_e.offer(e_params)
     rng = np.random.default_rng(seed)
     main_steps = exp_steps = 0
+    p_learn_steps = e_learn_steps = 0
     episode_id = 0
     last_reset = 0
-    last_save = 0
-    save_every = n_worlds * cfg.max_steps
+    exploiter_pursuer_win = 0.5
+    retired_exploiters = 0
+    both_sides = method == "selfplay" and selfplay_both
     started = time.perf_counter()
     hparams = {
         "budget_env_steps": budget_steps,
@@ -164,7 +184,9 @@ def train(
         "pool_cap": pool_cap,
         "scripted_fraction": scripted_fraction,
         "scripted_worlds": int((np.asarray(scripted_source) != EVADER_LEARNED).sum()),
-        "save_every": save_every,
+        "pursuer_share": 1.0 if both_sides else pursuer_share,
+        "selfplay_both": both_sides,
+        "exploiter_window": window if method == "league" else 0,
         "rollout_steps": cfg.max_steps,
     }
 
@@ -211,49 +233,37 @@ def train(
                 update_e = True
                 learner = "exploiter"
                 opponent_id = "frozen_pursuer"
-            elif method == "selfplay":
+            elif both_sides:
                 pursuer_used, evader_used = p_params, e_params
                 update_p = update_e = True
                 update_e_params, update_e_opt = e_params, e_opt
-            elif method == "pfsp":
-                learn_pursuer = ((main_steps // (horizon * n_worlds)) % 2) == 0
+            else:
+                # Main phase: the side behind its share of the budget learns this rollout.
+                learn_pursuer = p_learn_steps * evader_share <= e_learn_steps * pursuer_share
                 if learn_pursuer:
-                    entry = pool_e.sample(rng)
-                    evader_used = entry["params"] if entry is not None else e_params
                     pursuer_used = p_params
                     update_p = True
-                    sampled = (pool_e, entry)
-                    opponent_id = f"evader_{entry['id']}" if entry is not None else "latest"
-                else:
-                    entry = pool_p.sample(rng)
-                    pursuer_used = entry["params"] if entry is not None else p_params
-                    evader_used = e_params
-                    update_e = True
-                    update_e_params, update_e_opt = e_params, e_opt
-                    sampled = (pool_p, entry)
-                    opponent_id = f"pursuer_{entry['id']}" if entry is not None else "latest"
-            else:
-                # League main: alternate the pursuer (vs PFSP or the exploiter) and the main evader.
-                learn_pursuer = ((main_steps // max(horizon * n_worlds, 1)) % 2) == 0
-                if learn_pursuer:
-                    if rng.random() < exploiter_opponent_prob:
+                    if method == "selfplay":
+                        evader_used = e_params
+                    elif method == "league" and rng.random() < exploiter_opponent_prob:
                         evader_used = exploiter_params
                         opponent_id = "exploiter"
                     else:
                         entry = pool_e.sample(rng)
-                        evader_used = entry["params"] if entry is not None else e_params
+                        evader_used = entry["params"]
                         sampled = (pool_e, entry)
-                        opponent_id = f"evader_{entry['id']}" if entry is not None else "latest"
-                    pursuer_used = p_params
-                    update_p = True
+                        opponent_id = f"{entry['tag']}_{entry['id']}"
                 else:
-                    entry = pool_p.sample(rng)
-                    pursuer_used = entry["params"] if entry is not None else p_params
                     evader_used = e_params
                     update_e = True
                     update_e_params, update_e_opt = e_params, e_opt
-                    sampled = (pool_p, entry)
-                    opponent_id = f"pursuer_{entry['id']}" if entry is not None else "latest"
+                    if method == "selfplay":
+                        pursuer_used = p_params
+                    else:
+                        entry = pool_p.sample(rng)
+                        pursuer_used = entry["params"]
+                        sampled = (pool_p, entry)
+                        opponent_id = f"{entry['tag']}_{entry['id']}"
 
             source = scripted_source if update_p else no_scripted
             key, state, frames, p_boot, e_boot = collect_rollout(
@@ -274,24 +284,38 @@ def train(
                     metrics = e_metrics
             taken_before = main_steps + exp_steps
             taken = horizon * n_worlds
+            records = _log_frames(log, frames, taken_before, learner, episode_id, source)
+            episode_id += len(records)
             if learner == "exploiter":
                 exp_steps += taken
+                if records:
+                    exploiter_pursuer_win = float(np.mean([r["pursuers_win"] for r in records]))
                 if exp_steps - last_reset >= window:
+                    # Retire this exploiter into the main pursuer's evader pool before the next reset.
+                    pool_e.add(exploiter_params, exploiter_pursuer_win, protected=True, tag="exploiter")
+                    retired_exploiters += 1
                     last_reset = exp_steps
             else:
                 main_steps += taken
-            records = _log_frames(log, frames, taken_before, learner, episode_id, source)
-            episode_id += len(records)
+                if update_p:
+                    p_learn_steps += taken
+                if update_e:
+                    e_learn_steps += taken
             _log_metrics(log, records, metrics, main_steps + exp_steps, episode_id, started, opponent_id)
             if learner == "main" and method != "selfplay":
-                _record_match(sampled, records)
-                if main_steps - last_save >= save_every:
-                    pool_p.add(p_params, 0.5)
-                    pool_e.add(e_params, 0.5)
-                    last_save = main_steps
+                _record_match(sampled, records, pursuer_learned=update_p)
+                if update_p:
+                    pool_p.offer(p_params)
+                if update_e:
+                    pool_e.offer(e_params)
 
         log.manifest["steps_taken_main"] = main_steps
         log.manifest["steps_taken_exploiter"] = exp_steps
+        log.manifest["steps_pursuer_learning"] = p_learn_steps
+        log.manifest["steps_evader_learning"] = e_learn_steps
+        if method != "selfplay":
+            log.manifest["pools"] = {"pursuer": pool_p.describe(), "evader": pool_e.describe(),
+                                     "retired_exploiters": retired_exploiters}
         ckpt = _save_checkpoints(log.run_dir, p_params, e_params, exploiter_params if method == "league" else None,
                                  hidden, cfg.n_pursuers, method, seed, backend)
         log.manifest["hparams"]["checkpoints"] = ckpt
@@ -374,16 +398,20 @@ def _log_metrics(log, records, metrics, env_steps, episode_id, started, opponent
     log.log_metrics(row)
 
 
-def _record_match(sampled, records):
-    """Fold this rollout's pursuer win rate into the checkpoint that was played."""
+def _record_match(sampled, records, pursuer_learned: bool):
+    """Fold the learner's win rate in this rollout into the checkpoint that was played.
+
+    Every episode has one winner, so the evader's win rate is 1 - the pursuers'. (Before
+    2026-12-06 the pursuers' rate was stored for both sides, so the evader's PFSP favored
+    pursuers it already beat.)"""
     if sampled is None or sampled[1] is None or not records:
         return
     pool, entry = sampled
     records = [record for record in records if not record.get("evader_scripted")]
     if not records:
         return
-    wins = [1.0 if record["pursuers_win"] else 0.0 for record in records]
-    pool.update_win(entry["id"], float(np.mean(wins)))
+    pursuer_win = float(np.mean([1.0 if record["pursuers_win"] else 0.0 for record in records]))
+    pool.update_win(entry["id"], pursuer_win if pursuer_learned else 1.0 - pursuer_win)
 
 
 def _save_checkpoints(run_dir, p_params, e_params, exploiter_params, hidden, n_pursuers, method, seed,
