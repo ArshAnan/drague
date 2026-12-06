@@ -79,22 +79,35 @@ def train(
     results_dir: str | Path = "results",
     cfg: GameConfig | None = None,
     exploiter_fraction: float = 0.2,
+    exploiter_opponent_prob: float = 0.25,
     measure_exploitability: bool | None = None,
     fresh_fraction: float = 0.1,
     fresh_budget: int | None = None,
     command: str | None = None,
     hidden: int = 64,
-    eval_episodes: int = 16,
+    eval_episodes: int = 256,
+    exploit_episodes: int = 256,
+    exploit_checkpoints: int = 16,
     pool_cap: int = 32,
     scripted_fraction: float = 0.0,
 ) -> Path:
     """`scripted_fraction` of the worlds play a scripted evader (half `idle`, half `flee`) whenever
     the pursuer is the learner, in every method. Those worlds count toward the env-step budget,
-    feed only the pursuer update, and are left out of the headline metrics and PFSP win rates."""
+    feed only the pursuer update, and are left out of the headline metrics and PFSP win rates.
+
+    In league, the main pursuer's opponent on its learning rollouts is the current exploiter with
+    probability `exploiter_opponent_prob`, otherwise a PFSP draw from the evader pool. (Before
+    2026-12-05 this was a hard-coded 0.5, which left the pursuer almost no tracking signal.)
+
+    Exploitability: a fresh evader trains against the frozen pursuer for `fresh_budget` env steps
+    (default `fresh_fraction` of the budget) and is scored with mean actions over `exploit_episodes`
+    episodes at `exploit_checkpoints` evenly spaced points of its training."""
     if method not in {"selfplay", "pfsp", "league"}:
         raise ValueError(f"unknown method {method!r}")
     if not 0.0 <= scripted_fraction < 1.0:
         raise ValueError("scripted_fraction must be in [0, 1)")
+    if not 0.0 <= exploiter_opponent_prob <= 1.0:
+        raise ValueError("exploiter_opponent_prob must be in [0, 1]")
     if video not in {"first", "all", "none"}:
         raise ValueError(f"unknown video mode {video!r}")
     if backend not in {"point_mass", "crazyflow"}:
@@ -144,6 +157,10 @@ def train(
         "hidden": hidden,
         "log_std_min": net.log_std_min,
         "exploiter_fraction": exploiter_fraction if method == "league" else 0.0,
+        "exploiter_opponent_prob": exploiter_opponent_prob if method == "league" else 0.0,
+        "eval_episodes": eval_episodes,
+        "exploit_episodes": exploit_episodes,
+        "exploit_checkpoints": exploit_checkpoints,
         "pool_cap": pool_cap,
         "scripted_fraction": scripted_fraction,
         "scripted_worlds": int((np.asarray(scripted_source) != EVADER_LEARNED).sum()),
@@ -219,7 +236,7 @@ def train(
                 # League main: alternate the pursuer (vs PFSP or the exploiter) and the main evader.
                 learn_pursuer = ((main_steps // max(horizon * n_worlds, 1)) % 2) == 0
                 if learn_pursuer:
-                    if rng.random() < 0.5:
+                    if rng.random() < exploiter_opponent_prob:
                         evader_used = exploiter_params
                         opponent_id = "exploiter"
                     else:
@@ -284,8 +301,10 @@ def train(
             env, key, net, p_params, log, step_fn, eval_episodes, video, cfg)
         _render_match(env, key, net, p_params, e_params, log, step_fn, "learned", video)
         if measure_exploitability and fresh_steps >= n_worlds:
-            key = _fresh_exploiter(
-                env, key, net, p_params, optimizer, fresh_steps, log, step_fn, eval_episodes, hidden)
+            key, result = fresh_exploiter(
+                env, key, net, p_params, optimizer, fresh_steps, exploit_episodes, exploit_checkpoints,
+                step_fn=step_fn)
+            log.log_eval(result, step=2)
 
     return log.run_dir
 
@@ -540,39 +559,75 @@ def _pack(initial, frames, max_steps: int):
     return arrays, meta
 
 
-def _fresh_exploiter(env, key, net, p_params, optimizer, budget, log, step_fn, eval_episodes, hidden):
-    del hidden
+def fresh_exploiter(env, key, net, p_params, optimizer, budget: int, n_episodes: int = 256,
+                    n_checkpoints: int = 16, step_fn=None):
+    """Train a fresh evader against the frozen pursuer `p_params` for `budget` env steps.
+
+    The exploiter is scored with mean actions over `n_episodes` episodes at `n_checkpoints` evenly
+    spaced points of its training (the last one at the full budget). Returns `(key, result)`;
+    `result` has the final scores at the top level, the whole `curve`, `steps_to_exploit`: the
+    first checkpoint where the exploiter wins at least half its games (None if it never does), and
+    `exploiter_win_auc`: the exploiter's mean win rate over the checkpoints (0 = never beats the team,
+    1 = beats it from the first checkpoint). The final win rate saturates at ~1 for every team at a
+    2M-step exploiter budget (EXPERIMENTS.md, 2026-12-05); the curve and the AUC still separate them.
+    """
+    step_fn = step_fn or jax.jit(env.step)
     P = env.cfg.n_pursuers
+    W = env.n_worlds
     key, k_init = jax.random.split(key)
     obs = env.observe(env.reset(jax.random.PRNGKey(0))[0])
     params, opt_state = init_role(k_init, net, obs["self"][:, P:P + 1], obs["others"][:, P:P + 1])
     key, k_reset = jax.random.split(key)
     state, _ = env.reset(k_reset)
-    taken = 0
-    horizon = min(env.cfg.max_steps, budget // env.n_worlds)
-    while taken + horizon * env.n_worlds <= budget and horizon >= 1:
-        key, state, frames, _, e_boot = collect_rollout(
-            key, state, p_params, params, horizon, env, net)
-        key, k_up = jax.random.split(key)
-        params, opt_state, _ = update_evader(params, opt_state, optimizer, frames, e_boot, net, EPOCHS, key=k_up)
-        taken += horizon * env.n_worlds
-        horizon = min(env.cfg.max_steps, (budget - taken) // env.n_worlds)
 
-    def exploiter_act(key, state):
-        del key
+    @jax.jit
+    def joint_actions(evader_params, state):
         obs_now = env.observe(state)
         evader = deterministic_role_actions(
-            params, net, obs_now["self"][:, P:P + 1], obs_now["others"][:, P:P + 1])
+            evader_params, net, obs_now["self"][:, P:P + 1], obs_now["others"][:, P:P + 1])
         pursuer = deterministic_role_actions(
             p_params, net, obs_now["self"][:, :P], obs_now["others"][:, :P])
         return jnp.concatenate([pursuer, evader], axis=1)
 
-    result = play_matches(env, key, exploiter_act, eval_episodes, env.cfg.max_steps, step_fn=step_fn)
-    log.log_eval({
+    def score(key, evader_params, taken):
+        key, k_eval = jax.random.split(key)
+        result = play_matches(env, k_eval, lambda _k, s: joint_actions(evader_params, s),
+                              n_episodes, env.cfg.max_steps, step_fn=step_fn)
+        return key, {"exploiter_steps": taken, **result}
+
+    n_checkpoints = max(1, int(n_checkpoints))
+    marks = sorted({max(W, (budget * (i + 1) // n_checkpoints) // W * W) for i in range(n_checkpoints)})
+    curve = []
+    taken = 0
+    for mark in marks:
+        horizon = min(env.cfg.max_steps, (mark - taken) // W)
+        while horizon >= 1:
+            key, state, frames, _, e_boot = collect_rollout(key, state, p_params, params, horizon, env, net)
+            key, k_up = jax.random.split(key)
+            params, opt_state, _ = update_evader(params, opt_state, optimizer, frames, e_boot, net, EPOCHS, key=k_up)
+            taken += horizon * W
+            horizon = min(env.cfg.max_steps, (mark - taken) // W)
+        key, point = score(key, params, taken)
+        curve.append(point)
+
+    final = curve[-1]
+    steps_to_exploit = next(
+        (point["exploiter_steps"] for point in curve if point["pursuer_win_rate"] <= 0.5), None)
+    result = {
         "step": taken,
         "kind": "exploitability",
         "opponent": "fresh_exploiter",
         "exploiter_budget": budget,
-        **result,
-    }, step=2)
-    return key
+        **{k: v for k, v in final.items() if k != "exploiter_steps"},
+        "exploiter_win_rate": 1.0 - final["pursuer_win_rate"],
+        "steps_to_exploit": steps_to_exploit,
+        "exploiter_win_auc": float(np.mean([1.0 - point["pursuer_win_rate"] for point in curve])),
+        "curve": [
+            {"exploiter_steps": point["exploiter_steps"],
+             "exploiter_win_rate": 1.0 - point["pursuer_win_rate"],
+             "tracked_fraction": point["tracked_fraction"],
+             "outcome_counts": point["outcome_counts"]}
+            for point in curve
+        ],
+    }
+    return key, result

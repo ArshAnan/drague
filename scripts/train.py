@@ -30,6 +30,12 @@ def main():
     ap.add_argument("--no-exploitability", action="store_true")
     ap.add_argument("--scripted-fraction", type=float, default=0.0,
                     help="fraction of worlds with a scripted idle/flee evader while the pursuer learns")
+    ap.add_argument("--exploiter-opponent-prob", type=float, default=0.25,
+                    help="league: chance the main pursuer's learning rollout is against the exploiter")
+    ap.add_argument("--eval-episodes", type=int, default=256,
+                    help="episodes per held-out score (learned pursuers vs scripted idle / flee)")
+    ap.add_argument("--exploit-episodes", type=int, default=256,
+                    help="episodes per exploitability score (fresh exploiter vs frozen pursuer)")
     args = ap.parse_args()
     measure = None
     if args.exploitability:
@@ -49,6 +55,9 @@ def main():
         results_dir=args.results,
         measure_exploitability=measure,
         scripted_fraction=args.scripted_fraction,
+        exploiter_opponent_prob=args.exploiter_opponent_prob,
+        eval_episodes=args.eval_episodes,
+        exploit_episodes=args.exploit_episodes,
         command=" ".join(sys.argv),
     )
     print(f"wrote {run}")

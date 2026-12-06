@@ -76,3 +76,30 @@ def test_scripted_fraction_tags_worlds_and_keeps_budget(tmp_path):
     metrics = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
     assert any("scripted_win_rate" in row for row in metrics)
     assert all(np.isfinite(row["policy_loss"]) for row in metrics if "policy_loss" in row)
+
+
+def test_league_records_exploiter_opponent_prob(tmp_path):
+    league = train(
+        method="league", seed=0, budget=24, n_worlds=4, video="none",
+        results_dir=tmp_path, cfg=_cfg(), measure_exploitability=False,
+        eval_episodes=4, exploiter_fraction=0.5, exploiter_opponent_prob=0.0, command="test",
+    )
+    manifest = _manifest(league)
+    assert manifest["hparams"]["exploiter_opponent_prob"] == 0.0
+    metrics = [json.loads(line) for line in (league / "metrics.jsonl").read_text().splitlines()]
+    assert not any(row.get("opponent_id") == "exploiter" for row in metrics)
+
+
+def test_exploitability_writes_curve(tmp_path):
+    run = train(
+        method="selfplay", seed=0, budget=12, n_worlds=4, video="none",
+        results_dir=tmp_path, cfg=_cfg(), measure_exploitability=True, fresh_budget=12,
+        eval_episodes=4, exploit_episodes=8, exploit_checkpoints=3, command="test",
+    )
+    result = json.loads((run / "eval" / "000000002.json").read_text(encoding="utf-8"))
+    assert result["kind"] == "exploitability"
+    assert result["n_episodes"] == 8
+    assert [p["exploiter_steps"] for p in result["curve"]] == [4, 8, 12]
+    assert result["exploiter_win_rate"] == result["curve"][-1]["exploiter_win_rate"]
+    assert result["steps_to_exploit"] in {None, 4, 8, 12}
+    assert 0.0 <= result["exploiter_win_auc"] <= 1.0

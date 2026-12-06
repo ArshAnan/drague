@@ -4,6 +4,59 @@ Newest entries at the top. Each entry: date, who, commit, what was run, result, 
 
 ---
 
+## 2026-12-05 · Arsh · exploitability curve separates teams; league exploiter share 0.25 doesn't fix league
+
+**Changes** (uncommitted on top of the sbatch commit):
+- `train(..., exploiter_opponent_prob=0.25)` / `--exploiter-opponent-prob`: chance that a league main-pursuer learning
+  rollout is against the exploiter (was a hard-coded 0.5). Recorded in `hparams`.
+- Exploitability: the fresh exploiter (still 10% of the budget, 2M at 20M) is now scored with mean actions over
+  **256 episodes** (was 16) at **16 evenly spaced points** of its training. `eval/000000002.json` keeps the old fields and adds
+  `curve`, `exploiter_win_rate`, `steps_to_exploit` (first point with exploiter win ≥ 0.5) and `exploiter_win_auc`
+  (mean exploiter win over the 16 points). New `scripts/exploitability.py` runs the same measurement on saved runs.
+
+**1. New measurement on the 11-27 scripted25 checkpoints** (exploiter 2M, W = 128, 125k between points):
+
+| Team | tracks unfamiliar evaders (11-27 entry) | final exploiter win | steps to exploit | AUC |
+|---|---|---|---|---|
+| SP s0 | no | 1.00 | 250k | 0.94 |
+| SP s1 | yes | 1.00 | 750k | **0.68** |
+| SP s2 | yes | 1.00 | 375k | 0.81 |
+| PFSP s0 | yes | 1.00 | 750k | **0.70** |
+| PFSP s1 | no | 1.00 | 250k | 0.94 |
+| PFSP s2 | yes | 1.00 | 500k | **0.76** |
+| L s0 | no | 1.00 | 250k | 0.94 |
+| L s1 | no | 1.00 | 375k | 0.88 |
+| L s2 | no | 1.00 | 250k | 0.94 |
+
+- **The final win rate is saturated for every team, but the curve isn't.** The 4 teams that learned to track hold out 2–6×
+  longer (AUC 0.68–0.81) than the 5 that didn't (0.88–0.94). At the first point (125k) the exploiter still loses every game by crashing.
+- So report AUC and steps-to-exploit, not the final win rate. 0.94 is the floor-level value: exploited from the 2nd point on.
+
+**2. League with `exploiter_opponent_prob` 0.25**, P = 3, 20M, W = 128, scripted 0.25, seeds 0–2.
+Runs `results/league_opp25/2026-12-06_01-05-5*_league_p3_s*`, ~1,210 s each, 3 in parallel.
+
+| seed | vs `idle` win / tracked (16 ep) | vs `flee` | exploiter AUC | steps to exploit |
+|---|---|---|---|---|
+| 0 | 0.00 / 0.05 | 0.13 / 0.00 | 0.83 | 375k |
+| 1 | 0.00 / 0.06 | 0.00 / 0.01 | 0.94 | 250k |
+| 2 | 0.00 / 0.21 | 0.13 / 0.03 | 0.92 | 250k |
+
+Rollout counts per run: exploiter phase 79, main evader learning 156, main pursuer learning 157 (of which 37–41 vs the exploiter).
+
+**Findings.**
+- **Halving the exploiter share didn't give league the tracking skill:** 0 of 3 seeds beat `idle` (0 of 6 across both settings, vs 4 of 6 for SP + PFSP).
+- The share of exploiter opponents is now small (~25% of 157 pursuer rollouts), so it's unlikely to be the whole story. What's left
+  that differs from PFSP: the main pursuer learns in 40% of rollouts instead of 50% (20% of the budget goes to the exploiter), and
+  its PFSP pool draws compete with exploiter-phase interleaving. With 3 seeds, 0/3 vs 2/3 is also within noise (Fisher p ≈ 0.4).
+- Held-out evals used 16 episodes here. Default is now 256 (`eval_episodes`, `--eval-episodes`), like exploitability.
+
+**Decision.** Freeze the setup and run the grid (`cluster/train.sbatch` defaults: 3 methods x P = 3 x 5 seeds, 20M, W = 128,
+scripted 0.25, `exploiter_opponent_prob` 0.25, exploitability on). League's lower pursuer-learning share (40% of rollouts vs
+50% for PFSP) is reported as part of the method. Skipped diagnostic: league with `exploiter_opponent_prob` 0, which would
+separate "exploiter opponents hurt" from "fewer pursuer updates".
+
+---
+
 ## 2026-12-03 · Arsh · training throughput: Crazyflow is ~2.7x slower than point-mass on laptop CPU
 
 **Setup.** New `scripts/bench_train.py` (commit after db202b6): one self-play iteration as in `train.py`
