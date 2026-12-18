@@ -36,6 +36,10 @@ def main():
                     help="episodes per held-out score (learned pursuers vs scripted idle / flee)")
     ap.add_argument("--exploit-episodes", type=int, default=256,
                     help="episodes per exploitability score (fresh exploiter vs frozen pursuer)")
+    ap.add_argument("--pursuer-share", type=float, default=0.5,
+                    help="fraction of the budget spent on rollouts where the main pursuer learns (every method)")
+    ap.add_argument("--selfplay-both", action="store_true",
+                    help="self-play: update both sides on every rollout (pre-2026-12-06 behavior)")
     args = ap.parse_args()
     measure = None
     if args.exploitability:
@@ -58,6 +62,8 @@ def main():
         exploiter_opponent_prob=args.exploiter_opponent_prob,
         eval_episodes=args.eval_episodes,
         exploit_episodes=args.exploit_episodes,
+        pursuer_share=args.pursuer_share,
+        selfplay_both=args.selfplay_both,
         command=" ".join(sys.argv),
     )
     print(f"wrote {run}")

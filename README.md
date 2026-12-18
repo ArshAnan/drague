@@ -67,6 +67,8 @@ sbatch cluster/train.sbatch                                    # 3 methods x P=3
 ```
 
 Defaults match the 2026-11-27 runs: 20M env steps, W = 128, 25% scripted evaders, exploitability on.
+Since 2026-12-06 every method gives the main pursuer the same 50% of the budget and the PFSP/league pools were
+reworked (EXPERIMENTS.md), so runs before that date are not directly comparable to the grid.
 `BACKEND=crazyflow` and `PURSUERS="2 3 4"` switch the backend and team sizes (update `--array` to match).
 Each task writes to `results/slurm_<jobid>/<method>_p<P>_s<seed>/`. The header of the script lists every option.
 

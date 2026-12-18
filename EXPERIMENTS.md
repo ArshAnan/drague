@@ -4,6 +4,36 @@ Newest entries at the top. Each entry: date, who, commit, what was run, result, 
 
 ---
 
+## 2026-12-06 · Arsh · four training-setup fixes before the grid (supersedes the 12-05 freeze)
+
+**Why.** A review of `train.py` found four problems that would make the grid measure "who trained more" and a weak
+PFSP rather than "do exploiters help". The 12-05 freeze decision is withdrawn; the grid runs on this setup.
+
+**Changes** (`train.py`, `algos/pfsp.py`; tests added):
+1. **Evader PFSP was backwards.** `_record_match` stored the pursuers' win rate for both pools, so the evader's PFSP favored
+   pursuers it already beat. It now stores the learner's win rate (`1 − pursuer win` when the evader learns).
+2. **The pool was short and half duplicates.** Both sides were saved every rollout into a FIFO of 32 (last ~1.6M steps at
+   W = 128), and the side that hadn't just learned was saved again unchanged. In `scripted25/pfsp_p3_s0`, 128 of 159
+   evader snapshots were played exactly once, so priorities stayed ~0.5 and sampling was ~uniform over recent copies.
+   Now each pool gets one snapshot per update of *its own* role, and `CheckpointPool.offer` thins it (drop every other
+   snapshot, double the stride) so it spans the whole run evenly with ≤ `pool_cap` entries. Manifest: `pools`.
+3. **League exploiters were discarded.** Each exploiter (1M steps at 20M) was reset and never added to a pool; the main
+   pursuer played each one ~10 times, mostly half-trained. Now an exploiter retires into the main pursuer's evader pool
+   (protected from thinning, starting at its last measured win rate) before the reset, so PFSP keeps drawing past
+   exploiters, weighted toward the ones the pursuer still loses to. At 20M: 3 retired + the live one.
+4. **Unequal pursuer practice.** The pursuer learned in 100% (SP) / 50% (PFSP) / 40% (league) of env steps, and the scripted
+   mix scaled with it. New `pursuer_share` (default 0.5, `--pursuer-share`): every method spends that share of the budget on
+   pursuer-learning rollouts. League takes its 20% exploiter budget from the main evader (50 / 30 / 20). Self-play now
+   alternates which side learns; `--selfplay-both` restores the old both-sides-every-rollout self-play.
+   Manifest: `steps_pursuer_learning`, `steps_evader_learning`.
+
+**Check.** 2M-step runs (W = 128, scripted 0.25) of each method: pursuer share 0.51 / 0.51 / 0.49, league evader
+0.31 + exploiter 0.20, PFSP pools 21 distinct snapshots each, league pool 13 snapshots + 3 retired exploiters.
+Not yet checked: whether self-play still learns to track with half the pursuer updates (SP s1/s2 did on 11-27 with
+`--selfplay-both` behavior). Run a 3-seed smoke of all three methods at 20M before the 5-seed grid.
+
+---
+
 ## 2026-12-05 · Arsh · exploitability curve separates teams; league exploiter share 0.25 doesn't fix league
 
 **Changes** (uncommitted on top of the sbatch commit):
