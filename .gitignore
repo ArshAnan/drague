@@ -9,6 +9,8 @@ build/
 # experiment outputs
 results/
 checkpoints/
+!data/**/checkpoints/
+!data/**/checkpoints/**
 wandb/
 slurm-*.out
 *.mp4

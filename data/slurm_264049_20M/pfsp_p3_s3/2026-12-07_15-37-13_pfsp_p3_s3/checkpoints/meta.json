@@ -1,0 +1,7 @@
+{
+  "hidden": 64,
+  "n_pursuers": 3,
+  "method": "pfsp",
+  "seed": 3,
+  "backend": "crazyflow"
+}

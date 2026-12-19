@@ -1,0 +1,7 @@
+{
+  "hidden": 64,
+  "n_pursuers": 3,
+  "method": "selfplay",
+  "seed": 1,
+  "backend": "crazyflow"
+}
