@@ -1,0 +1,156 @@
+{
+  "step": 2000000,
+  "kind": "exploitability",
+  "opponent": "fresh_exploiter",
+  "exploiter_budget": 2000000,
+  "n_episodes": 256,
+  "pursuer_win_rate": 0.0,
+  "tracked_fraction": 0.29887694731587544,
+  "outcome_counts": {
+    "timeout_loss": 256
+  },
+  "exploiter_win_rate": 1.0,
+  "steps_to_exploit": 249984,
+  "exploiter_win_auc": 0.580810546875,
+  "curve": [
+    {
+      "exploiter_steps": 124928,
+      "exploiter_win_rate": 0.0,
+      "tracked_fraction": 0.04098632705245109,
+      "outcome_counts": {
+        "evader_crashed": 256
+      }
+    },
+    {
+      "exploiter_steps": 249984,
+      "exploiter_win_rate": 1.0,
+      "tracked_fraction": 0.22395507221881417,
+      "outcome_counts": {
+        "pursuers_wiped": 3,
+        "timeout_loss": 253
+      }
+    },
+    {
+      "exploiter_steps": 374912,
+      "exploiter_win_rate": 0.26953125,
+      "tracked_fraction": 0.5954394383516046,
+      "outcome_counts": {
+        "timeout_loss": 69,
+        "timeout_win": 187
+      }
+    },
+    {
+      "exploiter_steps": 499968,
+      "exploiter_win_rate": 0.1015625,
+      "tracked_fraction": 0.6874120933935046,
+      "outcome_counts": {
+        "timeout_win": 230,
+        "timeout_loss": 26
+      }
+    },
+    {
+      "exploiter_steps": 624896,
+      "exploiter_win_rate": 0.203125,
+      "tracked_fraction": 0.6655761537258513,
+      "outcome_counts": {
+        "timeout_loss": 52,
+        "timeout_win": 204
+      }
+    },
+    {
+      "exploiter_steps": 749952,
+      "exploiter_win_rate": 0.2578125,
+      "tracked_fraction": 0.648906234477181,
+      "outcome_counts": {
+        "timeout_win": 190,
+        "timeout_loss": 66
+      }
+    },
+    {
+      "exploiter_steps": 874880,
+      "exploiter_win_rate": 0.20703125,
+      "tracked_fraction": 0.6537402194226161,
+      "outcome_counts": {
+        "timeout_loss": 53,
+        "timeout_win": 203
+      }
+    },
+    {
+      "exploiter_steps": 999936,
+      "exploiter_win_rate": 0.2734375,
+      "tracked_fraction": 0.5917285011437343,
+      "outcome_counts": {
+        "timeout_win": 186,
+        "timeout_loss": 70
+      }
+    },
+    {
+      "exploiter_steps": 1124992,
+      "exploiter_win_rate": 0.20703125,
+      "tracked_fraction": 0.6221874844413833,
+      "outcome_counts": {
+        "timeout_win": 203,
+        "timeout_loss": 53
+      }
+    },
+    {
+      "exploiter_steps": 1249920,
+      "exploiter_win_rate": 0.88671875,
+      "tracked_fraction": 0.37091796076856554,
+      "outcome_counts": {
+        "timeout_loss": 227,
+        "timeout_win": 29
+      }
+    },
+    {
+      "exploiter_steps": 1374976,
+      "exploiter_win_rate": 0.8984375,
+      "tracked_fraction": 0.34571288141887635,
+      "outcome_counts": {
+        "timeout_loss": 230,
+        "timeout_win": 26
+      }
+    },
+    {
+      "exploiter_steps": 1499904,
+      "exploiter_win_rate": 0.98828125,
+      "tracked_fraction": 0.31049803973292,
+      "outcome_counts": {
+        "timeout_loss": 253,
+        "timeout_win": 3
+      }
+    },
+    {
+      "exploiter_steps": 1624960,
+      "exploiter_win_rate": 1.0,
+      "tracked_fraction": 0.3005078044370748,
+      "outcome_counts": {
+        "timeout_loss": 256
+      }
+    },
+    {
+      "exploiter_steps": 1749888,
+      "exploiter_win_rate": 1.0,
+      "tracked_fraction": 0.27842772702570073,
+      "outcome_counts": {
+        "timeout_loss": 256
+      }
+    },
+    {
+      "exploiter_steps": 1874944,
+      "exploiter_win_rate": 1.0,
+      "tracked_fraction": 0.30602538319362793,
+      "outcome_counts": {
+        "timeout_loss": 256
+      }
+    },
+    {
+      "exploiter_steps": 2000000,
+      "exploiter_win_rate": 1.0,
+      "tracked_fraction": 0.29887694731587544,
+      "outcome_counts": {
+        "timeout_loss": 256
+      }
+    }
+  ]
+}

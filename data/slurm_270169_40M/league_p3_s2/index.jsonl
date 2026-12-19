@@ -1,0 +1,1 @@
+{"run_id": "2026-12-08_04-05-41_league_p3_s2", "method": "league", "n_pursuers": 3, "seed": 2, "pursuer_policy": "mappo", "evader_policy": "mappo", "pursuer_win_rate": 0.2213232245454007, "tracked_fraction": 0.04959296216036539, "env_steps_total": 40000000, "path": "results/slurm_270169/league_p3_s2/2026-12-08_04-05-41_league_p3_s2"}

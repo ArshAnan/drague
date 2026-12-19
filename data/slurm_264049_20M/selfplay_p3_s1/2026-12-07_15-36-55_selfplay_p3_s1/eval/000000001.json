@@ -1,0 +1,13 @@
+{
+  "step": 20000000,
+  "kind": "held_out",
+  "opponent": "flee",
+  "n_episodes": 256,
+  "pursuer_win_rate": 0.00390625,
+  "tracked_fraction": 0.12820312201984052,
+  "outcome_counts": {
+    "pursuers_wiped": 17,
+    "timeout_loss": 238,
+    "evader_crashed": 1
+  }
+}

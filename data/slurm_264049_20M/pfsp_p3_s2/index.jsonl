@@ -1,0 +1,1 @@
+{"run_id": "2026-12-07_15-37-14_pfsp_p3_s2", "method": "pfsp", "n_pursuers": 3, "seed": 2, "pursuer_policy": "mappo", "evader_policy": "mappo", "pursuer_win_rate": 0.3812302076345881, "tracked_fraction": 0.12627797934177135, "env_steps_total": 20000000, "path": "results/slurm_264049/pfsp_p3_s2/2026-12-07_15-37-14_pfsp_p3_s2"}

@@ -1,0 +1,1 @@
+{"run_id": "2026-12-07_15-36-48_selfplay_p3_s2", "method": "selfplay", "n_pursuers": 3, "seed": 2, "pursuer_policy": "mappo", "evader_policy": "mappo", "pursuer_win_rate": 0.12892474647915947, "tracked_fraction": 0.07370582264444632, "env_steps_total": 20000000, "path": "results/slurm_264049/selfplay_p3_s2/2026-12-07_15-36-48_selfplay_p3_s2"}

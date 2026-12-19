@@ -1,0 +1,12 @@
+{
+  "step": 40000000,
+  "kind": "held_out",
+  "opponent": "idle",
+  "n_episodes": 256,
+  "pursuer_win_rate": 0.05859375,
+  "tracked_fraction": 0.3261230391508434,
+  "outcome_counts": {
+    "timeout_loss": 241,
+    "timeout_win": 15
+  }
+}
